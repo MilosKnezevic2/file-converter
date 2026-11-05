@@ -163,6 +163,9 @@ class App:
         self.ppt_mode = s.get("ppt_mode", cv.PPT_EDITABLE)
         if self.ppt_mode not in cv.PPT_MODES:
             self.ppt_mode = cv.PPT_EDITABLE
+        self.word_mode = s.get("word_mode", cv.WORD_AUTO)
+        if self.word_mode not in cv.WORD_MODES:
+            self.word_mode = cv.WORD_AUTO
         self.excel_mode = s.get("excel_mode", "sheets")
         if self.excel_mode not in ("sheets", "one", "pick"):
             self.excel_mode = "sheets"
@@ -251,6 +254,11 @@ class App:
                                                 (cv.PPT_IMAGES, t("Kao slike"))],
                                  self.ppt_mode, self._on_ppt_mode_change)
         self.ppt_seg.pack(side="left", padx=(px(10), 0))
+        self.word_box = self._option_box(t("Izgled:"))
+        self.word_seg = Segmented(self.word_box, [(cv.WORD_AUTO, t("Automatski")), (cv.WORD_FLOW, t("Tok teksta")),
+                                                  (cv.WORD_EXACT, t("Verni izgled"))],
+                                  self.word_mode, self._on_word_mode_change)
+        self.word_seg.pack(side="left", padx=(px(10), 0))
         self.excel_box = self._option_box(t("Tabele:"))
         self.excel_seg = Segmented(self.excel_box, [("sheets", t("Svaka u svoj list")), ("one", t("Sve u jedan list")),
                                                     ("pick", t("Biram koje"))],
@@ -436,13 +444,20 @@ class App:
         elif target == cv.IMAGES:
             text = t("Svaka strana PDF-a postaje posebna slika (ime_str-001.png …) u izabranoj rezoluciji.")
         else:
-            text = t("Word prepoznaje pasuse, naslove, oblike i tabele, pa sve odmah možeš da menjaš.")
+            text = {
+                cv.WORD_AUTO: t("Slajdovi (PowerPoint, Keynote) dobijaju verni izgled, a ostali dokumenti tok teksta "
+                                "sa pasusima. Fontovi iz PDF-a se ugrađuju."),
+                cv.WORD_FLOW: t("Word prepoznaje pasuse, naslove i tabele, pa tekst teče i lako se dopisuje. "
+                                "Fontovi iz PDF-a se vraćaju i ugrađuju."),
+                cv.WORD_EXACT: t("Svaka strana izgleda kao original: slike i oblici su u pozadini, a sav tekst je "
+                                 "izmenjiv, na tačnom mestu i u originalnim fontovima."),
+            }.get(self.word_mode, "")
         if self.pages_error:  # duga poruka ne staje pored polja „Strane“, pa ide ovde (crveno)
             self.hint.configure(text=t("Strane: {err}", err=self.pages_error), fg=C["err"])
         else:
             self.hint.configure(text=text + "   " + t("Word, PowerPoint, Excel i slike uvek idu u PDF."),
                                 fg=C["muted"])
-        boxes = {cv.PPT: self.ppt_box, cv.EXCEL: self.excel_box, cv.IMAGES: self.img_box}
+        boxes = {cv.WORD: self.word_box, cv.PPT: self.ppt_box, cv.EXCEL: self.excel_box, cv.IMAGES: self.img_box}
         for key, box in boxes.items():
             if key == target:
                 box.pack(side="left")
@@ -612,6 +627,12 @@ class App:
         self._update_hint()
         self._save()
         self._reset_finished(lambda it: it.target == cv.PPT)
+
+    def _on_word_mode_change(self, mode):
+        self.word_mode = mode
+        self._set_setting("word_mode", mode)
+        self._update_hint()
+        self._reset_finished(lambda it: it.target == cv.WORD)
 
     def _on_excel_mode_change(self, mode):
         self.excel_mode = mode
@@ -1122,6 +1143,7 @@ class App:
             "excel_one_sheet": excel_mode == "one",
             "slide_size": s.get("powerpoint_slide_size", cv.SLIDE_SIZE_AUTO),
             "pptx_fonts": bool(s.get("powerpoint_originalni_fontovi", True)),
+            "word_mode": s.get("word_mode", cv.WORD_AUTO) if s.get("word_mode") in cv.WORD_MODES else cv.WORD_AUTO,
             "pptx_refine": bool(s.get("powerpoint_provera_polozaja", True)),
             "opts": self.out_opts,
             "reserved": set(),

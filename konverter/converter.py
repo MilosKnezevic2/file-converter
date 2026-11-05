@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import io
 import os
+import tempfile
+import shutil
 import re
 import sys
 import threading
@@ -688,6 +690,39 @@ def pdf_to_word(session: OfficeSession, src: Path, dst: Path):
         retry(lambda: doc.Close(SaveChanges=0))
 
 
+def _pdf_to_word_mode(session, pdf: Path, out: Path, mode: str, fonts: bool, refine: bool, progress=None):
+    """PDF -> Word po izabranom režimu (vidi WORD_MODES)."""
+    if mode == WORD_AUTO:
+        try:
+            import pdf_docx
+
+            mode = WORD_EXACT if pdf_docx.looks_like_slides(pdf) else WORD_FLOW
+        except Exception:
+            mode = WORD_FLOW
+    if mode == WORD_EXACT:
+        import pdf_docx
+
+        export = None
+        if refine and session is not None:
+            export = lambda a, b: word_to_pdf(session, Path(a), Path(b))  # noqa: E731
+        work = Path(tempfile.mkdtemp(prefix="konv_"))
+        try:
+            tmp = work / "out.docx"           # kratka putanja; Word izvozi iz nje
+            pdf_docx.convert(pdf, tmp, progress=progress, embed_fonts=fonts, export_pdf=export)
+            shutil.move(str(tmp), _long(out))
+        finally:
+            _rmtree(work)
+        return
+    _via_temp_copy(session, pdf_to_word, pdf, out)
+    if fonts:
+        try:
+            import word_fonts
+
+            word_fonts.apply(_long(out), pdf)
+        except Exception:
+            log.exception("Vraćanje originalnih fontova u Word dokument nije uspelo")
+
+
 # ---------------------------------------------------------------- PDF -> PowerPoint
 
 def pdf_to_ppt(src: Path, dst: Path, dpi: int = 200, progress=None):
@@ -856,6 +891,10 @@ def pdf_to_excel(src: Path, dst: Path, progress=None, selected: list[int] | None
 PPT_EDITABLE, PPT_IMAGES = "editable", "images"
 PPT_EXACT = "exact"     # „Verni izgled“: strana bez teksta kao slika, tekst izmenjiv iznad nje
 PPT_MODES = (PPT_EDITABLE, PPT_EXACT, PPT_IMAGES)
+# PDF -> Word: „Tok teksta“ (Word Reflow + originalni fontovi) ili „Verni izgled“ (pdf_docx);
+# „auto“ bira verni izgled za PDF-ove iz PowerPoint-a/Keynote-a (vodoravne strane, krupan tekst)
+WORD_AUTO, WORD_FLOW, WORD_EXACT = "auto", "flow", "exact"
+WORD_MODES = (WORD_AUTO, WORD_FLOW, WORD_EXACT)
 SLIDE_SIZE_AUTO = "auto"
 LONG_PATH = 240          # od ove dužine putanje Python biblioteke i Office traže kratku kopiju
 
@@ -972,6 +1011,7 @@ def _finalize(dst: Path, final: Path) -> Path:
 
 def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir: str | Path | None = None,
             progress=None, ppt_mode: str = PPT_EDITABLE, *, pptx_fonts: bool = True, pptx_refine: bool = True,
+            word_mode: str = WORD_AUTO,
             pages: str | None = None, password: str | None = None, ask_password=None,
             ocr_enabled: bool = True, ocr_lang: str | None = None, ocr_progress=None,
             image_opts: dict | None = None, excel_selected: list[int] | None = None,
@@ -1048,7 +1088,7 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
                     pdf = stack.enter_context(ocr.for_target(pdf, target, ppt_mode, lang=ocr_lang or None,
                                                              progress=ocr_progress))
                 if target == WORD:
-                    _via_temp_copy(session, pdf_to_word, pdf, out)
+                    _pdf_to_word_mode(session, pdf, out, word_mode, pptx_fonts, pptx_refine, progress)
                 elif target == PPT and ppt_mode == PPT_IMAGES:
                     pdf_to_ppt(pdf, out, progress=progress)
                 elif target == PPT:

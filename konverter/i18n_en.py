@@ -867,15 +867,30 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
         "The slide looks like the original: shapes and images are an exact background picture, and all "
         "text is editable, in the original fonts.",
     "Originalni fontovi iz PDF-a": "Original fonts from the PDF",
-    "Fontovi ugrađeni u PDF ugrađuju se i u PowerPoint, pa tekst izgleda kao u originalu i na računaru koji "
-    "te fontove nema. U PDF-u su samo slova koja se u dokumentu pojavljuju: novo slovo koga nema PowerPoint "
+    "Fontovi ugrađeni u PDF ugrađuju se i u PowerPoint i Word, pa tekst izgleda kao u originalu i na računaru "
+    "koji te fontove nema. U PDF-u su samo slova koja se u dokumentu pojavljuju: novo slovo koga nema PowerPoint "
     "piše drugim fontom.":
-        "Fonts embedded in the PDF are embedded in PowerPoint too, so text looks like the original even on a "
+        "Fonts embedded in the PDF are embedded in PowerPoint and Word too, so text looks like the original even on a "
         "computer without those fonts. The PDF holds only the letters used in the document: PowerPoint writes "
         "a new letter that is missing in another font.",
-    "Proveri položaj teksta kroz PowerPoint": "Check text placement through PowerPoint",
-    "Posle konverzije PowerPoint iscrta slajdove, a svaki red teksta se pomeri tačno na mesto iz PDF-a. "
-    "Sporije (PowerPoint mora biti instaliran), ali najverniji raspored.":
-        "After converting, PowerPoint lays out the slides and every line of text is moved exactly to its place "
-        "in the PDF. Slower (PowerPoint must be installed), but the most faithful layout.",
+    "Izgled:": "Layout:",
+    "Tok teksta": "Flowing text",
+    "Slajdovi (PowerPoint, Keynote) dobijaju verni izgled, a ostali dokumenti tok teksta sa pasusima. "
+    "Fontovi iz PDF-a se ugrađuju.":
+        "Slides (PowerPoint, Keynote) get the exact look, other documents get flowing text with paragraphs. "
+        "Fonts from the PDF are embedded.",
+    "Word prepoznaje pasuse, naslove i tabele, pa tekst teče i lako se dopisuje. "
+    "Fontovi iz PDF-a se vraćaju i ugrađuju.":
+        "Word recognizes paragraphs, headings and tables, so text flows and is easy to extend. "
+        "Fonts from the PDF are restored and embedded.",
+    "Svaka strana izgleda kao original: slike i oblici su u pozadini, a sav tekst je izmenjiv, na tačnom "
+    "mestu i u originalnim fontovima.":
+        "Every page looks like the original: images and shapes are in the background, and all text is "
+        "editable, in exactly the right place and in the original fonts.",
+    "Proveri položaj teksta kroz Office": "Check text placement through Office",
+    "PDF → PowerPoint i PDF → Word (verni izgled): posle konverzije PowerPoint ili Word iscrta dokument, a "
+    "svaki red teksta se pomeri tačno na mesto iz PDF-a. Sporije, ali najverniji raspored.":
+        "PDF → PowerPoint and PDF → Word (exact look): after converting, PowerPoint or Word lays out the "
+        "document and every line of text is moved exactly to its place in the PDF. Slower, but the most "
+        "faithful layout.",
 }

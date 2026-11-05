@@ -186,7 +186,7 @@ class _PageBuilder:
         log = page.get_bboxlog()
         drawings = page.get_drawings()
         trace = page.get_texttrace()
-        blocks = page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
+        blocks = text_blocks(page)
         spans = [(s, l) for b in blocks if b["type"] == 0 for l in b["lines"] for s in l["spans"] if s["text"].strip()]
 
         # Fontovi bez Unicode mape daju besmislen tekst: takvu stranu ostavi kao sliku.
@@ -1143,7 +1143,8 @@ class _PageBuilder:
             if i > 0 and dy < 0.01 and "origin" in s and p.runs:
                 prev = p.runs[-1]
                 anchor = {"para": self._para, "run": len(p.runs) - 1, "n": max(1, len(prev.text)),
-                          "text": s["text"], "x": self.X(s["origin"][0]), "y": self.Y(s["origin"][1])}
+                          "text": s["text"], "x": self.X(s.get("first", s["origin"])[0]),
+                          "y": self.Y(s.get("first", s["origin"])[1])}
                 self._gaps.append(anchor)
             text = s["text"]
             b = s["bbox"]
@@ -1160,7 +1161,7 @@ class _PageBuilder:
             run.text = text
             family, size, bold, italic = self._apply_font(run.font, s)
             lead = len(text) - len(text.lstrip())
-            if anchor is not None and lead:
+            if anchor is not None and lead and "first" not in s:
                 # provera meri prvo slovo, pa i očekivani početak preskače vodeće razmake
                 w = self.fonts.width(family, bold, italic, text[:lead], size)
                 anchor["x"] += int(round((w if w is not None else 0.25 * size * lead) * EMU))
@@ -1194,7 +1195,9 @@ class _PageBuilder:
                         spc = (target - actual) / n
                 spc = max(-MAX_TIGHTEN * size, min(0.5 * size, spc))
                 if abs(spc) >= 0.01:
-                    run.font._rPr.set("spc", str(int(round(spc * 100))))
+                    # i razmak slova PowerPoint kod indeksa smanji na 2/3
+                    k_spc = SUBSCRIPT_SCALE if run.font._rPr.get("baseline") else 1.0
+                    run.font._rPr.set("spc", str(int(round(spc * 100 * k_spc))))
                     drawn = actual + spc * len(text)
             if gap_after is not None:
                 gap, nxt = gap_after
@@ -1478,6 +1481,25 @@ def _seq_of(rect, text_seq, exact=False) -> int:
     return best if best is not None else 10 ** 9
 
 
+def text_blocks(page):
+    """Blokovi teksta kao get_text("dict"), ali iz „rawdict“: svaki deo reda dobija i
+    "first" — položaj prvog stvarnog slova. PyMuPDF između delova reda ubacuje veštačke
+    razmake čiji je položaj kraj prethodnog dela (npr. indeksa), pa "origin" dela koji
+    počinje takvim razmakom nije početak njegovog teksta."""
+    import pymupdf
+
+    blocks = page.get_text("rawdict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
+    for b in blocks:
+        for ln in b.get("lines", []):
+            for sp in ln["spans"]:
+                chars = sp.pop("chars", [])
+                sp["text"] = "".join(c["c"] for c in chars)
+                real = next((c for c in chars if not c["c"].isspace()), None)
+                if real is not None:
+                    sp["first"] = tuple(real["origin"])
+    return blocks
+
+
 def _garbled(text: str) -> bool:
     bad = sum(1 for ch in text if ch == "�" or 0xE000 <= ord(ch) <= 0xF8FF)
     return bad > 0.3 * max(1, len(text.strip()))
@@ -1587,7 +1609,8 @@ _RIBBI = {"regular", "bold", "italic", "oblique", "normal", "roman"}
 # Aptos i NimbusSans, pa bi svaki nepoznat sans font postao Cambria.
 _SERIF_HINT = re.compile(r"serif|times|roman|georgia|garamond|cambria|palatino|bookman|baskerville|bodoni|"
                          r"century|minion|constantia|didot|merriweather|tiro|antiqua|caslon|charter|cheltenham|"
-                         r"oldstyle|iowan|hoefler|sabon|plantin|bembo|janson|utopia|lora|playfair", re.I)
+                         r"oldstyle|iowan|hoefler|sabon|plantin|bembo|janson|utopia|lora|playfair|"
+                         r"^(sf|ec|cm|lm)(rm|bx|ti|sl|sc|cc|r\d|b\d|bx\d)|lmroman|cmunrm|nimbusrom|termes|pagella|stix", re.I)
 _SANS_HINT = re.compile(r"sans|grotesk|gothic|helvet|arial|aptos|calibri|segoe|verdana|tahoma|roboto|lato|"
                         r"inter|frutiger|univers|myriad|futura|gill|franklin|trebuchet|corbel|candara|nimbussan", re.I)
 
@@ -1758,7 +1781,7 @@ class _Fonts:
 
     @staticmethod
     def _kind(name: str, flags: int) -> str:
-        if flags & 8 or re.search(r"mono|courier|consol|code|menlo", name, re.I):
+        if flags & 8 or re.search(r"mono|courier|consol|code|menlo|^(sf|ec|cm|lm)tt|lmmono|inconsolata", name, re.I):
             return "mono"
         if _SANS_HINT.search(name):
             return "sans"
@@ -2000,7 +2023,8 @@ def _fix_gap(sh, g, spans_at, dy, size, done):
     except IndexError:
         return
     old = int(run.font._rPr.get("spc") or 0)
-    run.font._rPr.set("spc", str(int(round(old - delta / EMU * 100 / g.get("n", 1)))))
+    k_spc = SUBSCRIPT_SCALE if run.font._rPr.get("baseline") else 1.0   # indeks: PowerPoint primeni 2/3
+    run.font._rPr.set("spc", str(int(round(old - delta / EMU * 100 / g.get("n", 1) * k_spc))))
 
 
 def _norm_text(t: str) -> str:

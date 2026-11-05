@@ -57,13 +57,14 @@ class ConversionSection(tk.Frame):
 
         self.orig_fonts = tk.BooleanVar(value=bool(settings.get("powerpoint_originalni_fontovi", True)))
         _check(self, t("Originalni fontovi iz PDF-a"), self.orig_fonts).pack(fill="x", pady=(px(12), 0))
-        _note(self, t("Fontovi ugrađeni u PDF ugrađuju se i u PowerPoint, pa tekst izgleda kao u originalu i na "
-                      "računaru koji te fontove nema. U PDF-u su samo slova koja se u dokumentu pojavljuju: "
+        _note(self, t("Fontovi ugrađeni u PDF ugrađuju se i u PowerPoint i Word, pa tekst izgleda kao u originalu "
+                      "i na računaru koji te fontove nema. U PDF-u su samo slova koja se u dokumentu pojavljuju: "
                       "novo slovo koga nema PowerPoint piše drugim fontom.")).pack(fill="x", pady=(px(4), 0))
         self.refine = tk.BooleanVar(value=bool(settings.get("powerpoint_provera_polozaja", True)))
-        _check(self, t("Proveri položaj teksta kroz PowerPoint"), self.refine).pack(fill="x", pady=(px(10), 0))
-        _note(self, t("Posle konverzije PowerPoint iscrta slajdove, a svaki red teksta se pomeri tačno na mesto iz "
-                      "PDF-a. Sporije (PowerPoint mora biti instaliran), ali najverniji raspored.")).pack(
+        _check(self, t("Proveri položaj teksta kroz Office"), self.refine).pack(fill="x", pady=(px(10), 0))
+        _note(self, t("PDF → PowerPoint i PDF → Word (verni izgled): posle konverzije PowerPoint ili Word iscrta "
+                      "dokument, a svaki red teksta se pomeri tačno na mesto iz PDF-a. Sporije, ali najverniji "
+                      "raspored.")).pack(
             fill="x", pady=(px(4), 0))
 
         try:

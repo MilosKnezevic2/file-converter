@@ -186,9 +186,23 @@ def main():
         print("  strana 1920×1080 se smanjuje za Word: OK (Word preskočen, KF_WORD=1)")
 
     _test_original_fonts()
+    _test_word()
     if not os.environ.get("KF_KEEP"):
         shutil.rmtree(WORK, ignore_errors=True)
     print("OK")
+
+
+def _origins(page) -> dict:
+    """Tekst dela reda -> položaj prvog slova koje nije razmak (rawdict; „dict“ ume da da
+    početak dela reda na visini indeksa iz istog reda)."""
+    out = {}
+    for bl in page.get_text("rawdict")["blocks"]:
+        for ln in bl.get("lines", []):
+            for sp in ln["spans"]:
+                ch = [c for c in sp["chars"] if not c["c"].isspace()]
+                if ch:
+                    out.setdefault("".join(c["c"] for c in sp["chars"]).strip(), ch[0]["origin"])
+    return out
 
 
 # ---------------------------------------------------------------------- originalni fontovi
@@ -311,10 +325,7 @@ def _test_original_fonts():
             cv.ppt_to_pdf(s, dst3, WORK / "provera.pdf")
         with pymupdf.open(str(src)) as a, pymupdf.open(str(WORK / "provera.pdf")) as b:
             k = b[0].rect.width / a[0].rect.width
-            want = {s["text"].strip(): s["origin"] for bl in a[0].get_text("dict")["blocks"]
-                    for ln in bl.get("lines", []) for s in ln["spans"]}
-            got = {s["text"].strip(): s["origin"] for bl in b[0].get_text("dict")["blocks"]
-                   for ln in bl.get("lines", []) for s in ln["spans"]}
+            want, got = _origins(a[0]), _origins(b[0])
         for t in ("Originalni font Probe", "endliche Menge"):
             dx = got[t][0] / k - want[t][0]
             dy = got[t][1] / k - want[t][1]
@@ -322,6 +333,70 @@ def _test_original_fonts():
         print("  provera kroz PowerPoint: tekst na mestu (< 1 pt)")
     else:
         print("  provera kroz PowerPoint: preskočena (KF_OFFICE=1)")
+
+
+def _test_word():
+    """PDF -> Word: maskiranje fontova, verni izgled, automatski izbor, tok teksta sa fontovima."""
+    import uuid
+
+    import pdf_docx
+    import word_fonts
+
+    # 1) maskiranje .odttf je simetrično (XOR) i menja samo prva 32 bajta
+    guid = "{" + str(uuid.uuid4()).upper() + "}"
+    data = bytes(range(256)) * 4
+    ob = word_fonts._obfuscate(data, guid)
+    assert ob[32:] == data[32:] and ob[:32] != data[:32] and word_fonts._obfuscate(ob, guid) == data
+    print("  .odttf maskiranje: OK")
+
+    # 2) automatski izbor: vodoravni slajdovi sa krupnim tekstom -> verni izgled
+    src = WORK / "font.pdf"
+    assert pdf_docx.looks_like_slides(src) is True
+    portrait = WORK / "uspravno.pdf"
+    d = pymupdf.open()
+    for _ in range(2):
+        d.new_page(width=595, height=842).insert_text((72, 100), "Obican dokument sa tekstom " * 3, fontsize=10)
+    d.save(str(portrait))
+    assert pdf_docx.looks_like_slides(portrait) is False
+    print("  automatski izbor (slajdovi / dokument): OK")
+
+    # 3) verni izgled: strana iste veličine, pozadina, okviri sa originalnim fontom, font ugrađen
+    dst = WORK / "verni.docx"
+    rep = pdf_docx.convert(src, dst)
+    assert rep["pages"] == 1 and rep["frames"] >= 2, rep
+    with zipfile.ZipFile(dst) as z:
+        xml = z.read("word/document.xml").decode("utf-8")
+        ft = z.read("word/fontTable.xml").decode("utf-8")
+        names = z.namelist()
+    assert 'w:framePr' in xml and 'behindDoc="1"' in xml and 'w:pgSz w:w="19200" w:h="10800"' in xml
+    assert 'w:ascii="KF Probni Serif"' in xml, "tekst nije u originalnom fontu"
+    assert 'w:name="KF Probni Serif"' in ft and any(n.endswith(".odttf") for n in names)
+    assert "Originalni font Probe" in xml
+    print("  Word verni izgled: strana, pozadina, okviri, ugrađen font")
+
+    if not os.environ.get("KF_WORD"):
+        print("  Word kroz Office: preskočeno (KF_WORD=1)")
+        return
+    import converter as cv
+
+    # 4) kroz Word: verni izgled sa proverom položaja i tok teksta sa vraćenim fontom
+    with cv.OfficeSession() as s:
+        dst2 = WORK / "verni2.docx"
+        pdf_docx.convert(src, dst2, export_pdf=lambda a, b: cv.word_to_pdf(s, Path(a), Path(b)))
+        cv.word_to_pdf(s, dst2, WORK / "verni2.pdf")
+        flow = cv.convert(s, src, "docx", out_dir=WORK, word_mode=cv.WORD_FLOW)
+        cv.word_to_pdf(s, flow, WORK / "tok.pdf")
+    with pymupdf.open(str(src)) as a, pymupdf.open(str(WORK / "verni2.pdf")) as b:
+        want, got = _origins(a[0]), _origins(b[0])
+        k = b[0].rect.width / a[0].rect.width
+    for t in ("Originalni font Probe", "endliche Menge"):
+        dx, dy = got[t][0] / k - want[t][0], got[t][1] / k - want[t][1]
+        assert abs(dx) < 1 and abs(dy) < 1, (t, dx, dy)
+    with pymupdf.open(str(WORK / "tok.pdf")) as b:
+        fonts = {sp["font"] for bl in b[0].get_text("dict")["blocks"] for ln in bl.get("lines", [])
+                 for sp in ln["spans"] if "Originalni" in sp["text"]}
+    assert fonts and all(f.startswith("___WRD_EMBED") for f in fonts), fonts
+    print("  kroz Word: verni izgled na mestu (< 1 pt), tok teksta u ugrađenom originalnom fontu")
 
 
 if __name__ == "__main__":
