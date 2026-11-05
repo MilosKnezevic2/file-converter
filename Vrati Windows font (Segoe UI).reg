@@ -1,0 +1,15 @@
+Windows Registry Editor Version 5.00
+
+; Vraća podrazumevani Windows font Segoe UI.
+; Posle pokretanja ovog fajla restartuj računar (ili se odjavi i ponovo prijavi).
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts]
+"Segoe UI (TrueType)"="segoeui.ttf"
+"Segoe UI Bold (TrueType)"="segoeuib.ttf"
+"Segoe UI Bold Italic (TrueType)"="segoeuiz.ttf"
+"Segoe UI Italic (TrueType)"="segoeuii.ttf"
+"Segoe UI Light (TrueType)"="segoeuil.ttf"
+"Segoe UI Semibold (TrueType)"="seguisb.ttf"
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes]
+"Segoe UI"=-
