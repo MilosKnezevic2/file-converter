@@ -264,8 +264,10 @@ def test_pptx_fonts():
 
     shapes = list(Presentation(str(d / "oblik.pptx")).slides[0].shapes)
     text_i = next(i for i, s in enumerate(shapes) if s.has_text_frame and "Ђурђевак" in s.text_frame.text)
-    rect_i = next(i for i, s in enumerate(shapes) if not (s.has_text_frame and s.text_frame.text.strip()))
-    assert text_i > rect_i or shapes[text_i] is shapes[rect_i], (text_i, rect_i)
+    # oblik ili nosi tekst u sebi ili je ispod njega; u oba slučaja iznad pasusa koji prekriva
+    rect_i = next((i for i, s in enumerate(shapes) if not (s.has_text_frame and s.text_frame.text.strip())), text_i)
+    body_i = next(i for i, s in enumerate(shapes) if s.has_text_frame and "Red" in s.text_frame.text)
+    assert text_i >= rect_i and text_i > body_i, (text_i, rect_i, body_i)
     print("  PowerPoint: fontovi, redosled teksta, sitna slova: OK")
 
 

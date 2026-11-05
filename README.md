@@ -1,10 +1,11 @@
 # Konverter fajlova
 
-Desktop aplikacija za Windows 11 (ARM64) koja pretvara fajlove lokalno, bez slanja na internet:
+Desktop aplikacija za Windows 11 (ARM64 i x64) koja pretvara fajlove lokalno, bez slanja na internet:
 
 - **PDF → Word, PowerPoint (izmenjivi ili kao slike), Excel (tabele), slike (PNG/JPG)**
 - **Word, PowerPoint, Excel, slike → PDF** (kvalitet, PDF/A, spajanje slika u jedan PDF)
-- OCR za skenirane PDF-ove (Windows OCR), izbor strana, PDF i Office fajlovi sa lozinkom
+- OCR za skenirane PDF-ove (PP-OCR: latinica i ćirilica, podebljano/kurziv; rezerva Windows OCR),
+  automatska kontrola kvaliteta posle konverzije, izbor strana, PDF i Office fajlovi sa lozinkom
 - PDF alati (spajanje, deljenje, smanjivanje, rotacija i redosled strana), vodeni žig, brojevi
   strana, zaštita PDF-a lozinkom
 - pregled pre i posle, istorija konverzija, praćenje fascikli, meni desnog klika u Exploreru,
@@ -19,6 +20,7 @@ Potreban je Python 3.13 za Windows ARM64 (komanda `py`).
 
 ```powershell
 py -m pip install -r konverter\requirements.txt
+py -I -X utf8 konverter\ocr_models.py   # PP-OCR modeli (~155 MB, jednom; bez njih Windows OCR)
 py konverter\app.pyw                 # ili dvoklik na „Pokreni konverter.bat“
 ```
 
@@ -42,6 +44,11 @@ Testovi koji pokreću Word, Excel ili PowerPoint rade samo uz `KF_WORD=1` ili `-
 py -m pip install pyinstaller
 py -I -X utf8 installer\build.py      # nekoliko minuta; radi u %TEMP%\kf_build
 ```
+
+Arhitektura instalera je ona Pythona koji pokreće build: `py` daje ARM64, a Python 3.13 x64
+(`%LOCALAPPDATA%\Programs\Python\Python313-x64\python.exe`) daje `…-setup-<verzija>-x64.exe`.
+Build preuzima PP-OCR modele (uz SHA-256 proveru) i potpisuje fajlove ako je podešen `KF_SIGN_PFX`
+ili `KF_SIGN_THUMB`.
 
 Rezultat je `dist\KonverterFajlova-setup-<verzija>.exe`: instalacija za trenutnog korisnika, bez
 administratorskih prava, sa prečicama, stavkom u „Instalirane aplikacije“ i menijem desnog klika.
