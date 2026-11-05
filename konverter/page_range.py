@@ -154,7 +154,9 @@ def extract_pages(pdf: str | Path, pages: list[int], dst: str | Path) -> Path:
             bad = pages[-1] + 1 if pages[-1] >= n else pages[0] + 1
             raise PageRangeError(t("Strana {n} ne postoji, poslednja je {count}.", n=bad, count=n))
         if pages != list(range(n)):
+            keep = _catalog_keys(doc)
             doc.select(pages)  # zadržava obeleživače i linkove ka preostalim stranama
+            _restore_catalog(doc, keep)
         data = doc.tobytes(garbage=3, deflate=True)
     finally:
         doc.close()
@@ -169,6 +171,32 @@ def extract_pages(pdf: str | Path, pages: list[int], dst: str | Path) -> Path:
             os.remove(_long(tmp))
         raise
     return dst
+
+
+_KEPT = ("Metadata", "OutputIntents", "Lang", "ViewerPreferences")
+
+
+def _catalog_keys(doc) -> dict:
+    """Ključevi kataloga koje select() izbacuje, a nose PDF/A (XMP, OutputIntents) i jezik."""
+    cat = doc.pdf_catalog()
+    out = {}
+    for key in _KEPT:
+        kind, val = doc.xref_get_key(cat, key)
+        if kind != "null":
+            out[key] = val
+    return out
+
+
+def _restore_catalog(doc, keep: dict):
+    cat = doc.pdf_catalog()
+    for key, val in keep.items():
+        if doc.xref_get_key(cat, key)[0] == "null":
+            doc.xref_set_key(cat, key, val)
+    # Struktura (tagovi) ne preživljava isecanje, pa PDF/A-xa postaje PDF/A-xb
+    xmp = doc.get_xml_metadata() or ""
+    fixed = re.sub(r"(pdfaid:conformance(?:>|=[\"'])\s*)[Aa]", r"\1B", xmp)
+    if fixed != xmp:
+        doc.set_xml_metadata(fixed)
 
 
 def trim_pdf(pdf: str | Path, text: str | None) -> Path:

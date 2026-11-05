@@ -123,6 +123,195 @@ def _kill(pid: int):
         ctypes.windll.kernel32.CloseHandle(handle)
 
 
+def _proc_created(pid: int) -> int | None:
+    """Vreme nastanka procesa (FILETIME) ili None ako proces ne postoji. Isti PID sa
+    drugim vremenom je drugi proces (Windows ponovo koristi brojeve)."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.windll.kernel32
+    handle = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        code = wintypes.DWORD()
+        if k32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:  # 259 = STILL_ACTIVE
+            return None
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(handle, *(ctypes.byref(x) for x in times)):
+            return None
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        k32.CloseHandle(handle)
+
+
+# ---------------------------------------------------------------- stanje za oporavak posle pada
+# Šta je ovaj proces promenio van sebe (vrednost u registru, skrivene Office instance,
+# privremene kopije). Upisuje se u fajl, pa sledeće pokretanje može da počisti posle
+# pada ili nasilnog gašenja (recover_after_crash).
+
+_STATE_LOCK = threading.RLock()
+
+
+def _state_file() -> Path:
+    return Path(os.environ.get("APPDATA") or Path.home()) / "Konverter" / "office_sesija.json"
+
+
+def _state_edit(fn):
+    """fn(zapis ovog procesa: dict) menja zapis; prazan zapis se briše."""
+    import json
+
+    with _STATE_LOCK:
+        path = _state_file()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        me = str(os.getpid())
+        entry = data.get(me) if isinstance(data.get(me), dict) else {}
+        entry.setdefault("created", _proc_created(os.getpid()))
+        fn(entry)
+        if any(entry.get(k) for k in ("office", "temp")) or "pdf_warning" in entry:
+            data[me] = entry
+        else:
+            data.pop(me, None)
+        try:
+            if data:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                os.replace(tmp, path)
+            elif path.exists():
+                path.unlink()
+        except OSError:
+            log.info("Ne mogu da upišem %s", path, exc_info=True)
+
+
+def recover_after_crash() -> int:
+    """Pri pokretanju aplikacije: posle procesa koji više ne radi vrati vrednost
+    DisableConvertPdfWarning, ugasi skrivene Office instance koje je on pokrenuo i obriši
+    njegove privremene kopije. Vraća broj počišćenih zapisa."""
+    import json
+    import shutil
+
+    with _STATE_LOCK:
+        path = _state_file()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            _cleanup_old_temp()
+            return 0
+        dead = {}
+        for pid, entry in list(data.items()):
+            if not isinstance(entry, dict):
+                data.pop(pid)
+                continue
+            created = _proc_created(int(pid)) if pid.isdigit() else None
+            if created is None or (entry.get("created") and created != entry.get("created")):
+                dead[pid] = data.pop(pid)
+        alive_warning = any("pdf_warning" in e for e in data.values())
+        for pid, entry in dead.items():
+            for opid, ocreated in entry.get("office") or []:
+                if ocreated and _proc_created(opid) == ocreated:
+                    log.info("Gasim zaostalu skrivenu Office instancu %s (proces %s se ugasio)", opid, pid)
+                    _kill(opid)
+            for folder in entry.get("temp") or []:
+                shutil.rmtree(_long(Path(folder)), ignore_errors=True)
+            if "pdf_warning" in entry and not alive_warning:
+                _write_pdf_warning(entry["pdf_warning"])
+        try:
+            if data:
+                path.write_text(json.dumps(data), encoding="utf-8")
+            elif path.exists():
+                path.unlink()
+        except OSError:
+            pass
+    _cleanup_old_temp()
+    return len(dead)
+
+
+def _cleanup_old_temp(max_age: float = 24 * 3600):
+    """Privremene fascikle konvertera starije od dana (ostale posle pada)."""
+    import glob
+    import shutil
+    import tempfile
+    import time
+
+    now = time.time()
+    for prefix in ("konv_", "kf_str_", "konv_pw_"):
+        for folder in glob.glob(os.path.join(tempfile.gettempdir(), prefix + "*")):
+            try:
+                if now - os.path.getmtime(folder) > max_age:
+                    shutil.rmtree(folder, ignore_errors=True)
+            except OSError:
+                pass
+
+
+def _rmtree(folder: Path, wait: float = 5.0):
+    """Briše privremenu fasciklu; posle Otkaži Office još kratko drži fajl (TerminateProcess
+    je asinhron), pa se pokušava ponovo. Ako ne uspe, fascikla ostaje zapisana za
+    sledeće pokretanje."""
+    import shutil
+    import time
+
+    deadline = time.monotonic() + wait
+    while True:
+        shutil.rmtree(folder, ignore_errors=True)
+        if not os.path.exists(folder):
+            return
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    _state_edit(lambda e: e.setdefault("temp", []).append(str(folder)))
+
+
+# Word pri otvaranju PDF-a pita „Word će sada konvertovati PDF…“. Taj prozor se ne vidi
+# u skrivenoj instanci i blokira je, pa ga gasimo dok traje bar jedna sesija u procesu.
+# Brojač: prva sesija pamti zatečenu vrednost, poslednja je vraća (pregled i serija
+# mogu da rade istovremeno).
+_pdf_warning_users = 0
+_pdf_warning_prev: object = None
+
+
+def _read_pdf_warning():
+    import winreg
+
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _WORD_OPTIONS_KEY)
+    except OSError:
+        return None
+    try:
+        return winreg.QueryValueEx(key, "DisableConvertPdfWarning")[0]
+    except OSError:
+        return None
+    finally:
+        winreg.CloseKey(key)
+
+
+def _write_pdf_warning(value):
+    """value None = vrednost ne postoji."""
+    import winreg
+
+    try:
+        key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, _WORD_OPTIONS_KEY)
+        try:
+            if value is None:
+                try:
+                    winreg.DeleteValue(key, "DisableConvertPdfWarning")
+                except FileNotFoundError:
+                    pass
+            else:
+                winreg.SetValueEx(key, "DisableConvertPdfWarning", 0, winreg.REG_DWORD, int(value))
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        pass
+
+
 class OfficeSession:
     """Drži Word/PowerPoint/Excel otvorene tokom cele serije i zatvara ih na kraju.
 
@@ -135,7 +324,7 @@ class OfficeSession:
         self._pids: dict[str, set[int]] = {}
         self._com_ready = False
         self.killed = False
-        self._pdf_warning_prev: object = ...  # ... = nismo dirali registry
+        self._pdf_warning_held = False
 
     def __enter__(self):
         import pythoncom
@@ -155,6 +344,7 @@ class OfficeSession:
                 for pid in self._pids.get(name, ()):
                     _kill(pid)
         self._apps.clear()
+        self._forget_pids()
         self._restore_pdf_warning()
         if self._com_ready:
             import pythoncom
@@ -209,6 +399,7 @@ class OfficeSession:
             if before is not None:
                 try:
                     self._pids[name] = _automation_pids(_EXE[name]) - before
+                    self._remember_pids(self._pids[name])
                 except Exception:
                     pass
             settings = {"DisplayAlerts": 1 if name == "PowerPoint" else 0}  # ppAlertsNone = 1
@@ -226,37 +417,37 @@ class OfficeSession:
                 _word_pdf_printer(app)
         return self._apps[name]
 
-    # Word pri otvaranju PDF-a pita „Word će sada konvertovati PDF…“. Taj prozor se
-    # ne vidi u skrivenoj instanci i blokira je, pa ga gasimo samo dok traje sesija.
-    def _suppress_pdf_warning(self):
-        import winreg
+    def _remember_pids(self, pids):
+        rows = [[pid, _proc_created(pid)] for pid in pids]
+        _state_edit(lambda e: e.setdefault("office", []).extend(r for r in rows if r[1]))
 
-        try:
-            key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, _WORD_OPTIONS_KEY)
-            try:
-                self._pdf_warning_prev = winreg.QueryValueEx(key, "DisableConvertPdfWarning")[0]
-            except FileNotFoundError:
-                self._pdf_warning_prev = None
-            winreg.SetValueEx(key, "DisableConvertPdfWarning", 0, winreg.REG_DWORD, 1)
-            winreg.CloseKey(key)
-        except OSError:
-            pass
+    def _forget_pids(self):
+        mine = {pid for pids in self._pids.values() for pid in pids}
+        if mine:
+            _state_edit(lambda e: e.__setitem__("office", [r for r in e.get("office", []) if r[0] not in mine]))
+
+    def _suppress_pdf_warning(self):
+        global _pdf_warning_users, _pdf_warning_prev
+        if self._pdf_warning_held:
+            return
+        with _STATE_LOCK:
+            if _pdf_warning_users == 0:
+                _pdf_warning_prev = _read_pdf_warning()
+                _state_edit(lambda e: e.__setitem__("pdf_warning", _pdf_warning_prev))
+                _write_pdf_warning(1)
+            _pdf_warning_users += 1
+            self._pdf_warning_held = True
 
     def _restore_pdf_warning(self):
-        import winreg
-
-        if self._pdf_warning_prev is ...:
+        global _pdf_warning_users
+        if not self._pdf_warning_held:
             return
-        try:
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _WORD_OPTIONS_KEY, 0, winreg.KEY_SET_VALUE)
-            if self._pdf_warning_prev is None:
-                winreg.DeleteValue(key, "DisableConvertPdfWarning")
-            else:
-                winreg.SetValueEx(key, "DisableConvertPdfWarning", 0, winreg.REG_DWORD, self._pdf_warning_prev)
-            winreg.CloseKey(key)
-        except OSError:
-            pass
-        self._pdf_warning_prev = ...
+        with _STATE_LOCK:
+            self._pdf_warning_held = False
+            _pdf_warning_users -= 1
+            if _pdf_warning_users == 0:
+                _write_pdf_warning(_pdf_warning_prev)
+                _state_edit(lambda e: e.pop("pdf_warning", None))
 
 
 def pdf_printer() -> str | None:
@@ -360,7 +551,10 @@ def excel_to_pdf(session: OfficeSession, src: Path, dst: Path, password: str | N
     import pdf_password
 
     excel = session.app("Excel")
-    wb = pdf_password.open_excel(excel, src, password)
+    if Path(src).suffix.lower() == ".csv":
+        wb = _open_csv(excel, Path(src))
+    else:
+        wb = pdf_password.open_excel(excel, src, password)
     quality = oo.apply_pdf_options("Excel", opts or oo.OutputOptions())["Quality"]
     # 0 = xlTypePDF, svi listovi; Quality je 3. pozicioni argument
     export = lambda: retry(lambda: wb.ExportAsFixedFormat(0, str(dst), quality))
@@ -368,6 +562,57 @@ def excel_to_pdf(session: OfficeSession, src: Path, dst: Path, password: str | N
         _with_pdf_printer(excel, export)
     finally:
         retry(lambda: wb.Close(SaveChanges=False))
+
+
+def csv_format(data: bytes) -> dict:
+    """Kodna strana, razdvajač i decimalni znak CSV-a: {"origin", "sep", "decimal"}.
+    Excel bez ovoga čita CSV kao ANSI sa zarezom (Workbooks.Open ne zna za UTF-8 bez
+    BOM-a, a „;“ koji pravi Excel sa srpskim podešavanjima ostaje u jednoj koloni)."""
+    import csv
+    import ctypes
+
+    if data.startswith(b"\xef\xbb\xbf"):
+        origin, text = 65001, data[3:].decode("utf-8", "replace")
+    else:
+        try:
+            origin, text = 65001, data.decode("utf-8")
+        except UnicodeDecodeError:
+            try:
+                origin = int(ctypes.windll.kernel32.GetACP())
+            except Exception:
+                origin = 1250
+            text = data.decode(f"cp{origin}", "replace")
+    sample = "\n".join(text.splitlines()[:50])
+    try:
+        sep = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
+    except csv.Error:
+        counts = {c: sample.count(c) for c in ",;\t|"}
+        sep = max(counts, key=counts.get) if any(counts.values()) else ","
+    # Decimalni zarez samo kad zarez nije razdvajač i brojevi ga koriste („1,5“)
+    decimal = "," if sep != "," and re.search(r"(^|[^\d,.])\d+,\d+($|[^\d,])", sample, re.M) else "."
+    return {"origin": origin, "sep": sep, "decimal": decimal}
+
+
+def _open_csv(excel, src: Path):
+    """CSV preko OpenText sa prepoznatom kodnom stranom i razdvajačem. Excel za fajl sa
+    nastavkom .csv zanemaruje te argumente, pa se otvara kopija sa nastavkom .txt."""
+    import shutil
+
+    import pythoncom
+
+    fmt = csv_format(Path(_long(src)).read_bytes())
+    txt = src.with_name(src.stem + "_csv.txt")
+    shutil.copyfile(_long(src), _long(txt))
+    sep = fmt["sep"]
+    other = sep not in ",;\t"
+    E = pythoncom.Empty
+    # Filename, Origin, StartRow, DataType(1 = razdvojeno), TextQualifier(1 = "), ConsecutiveDelimiter,
+    # Tab, Semicolon, Comma, Space, Other, OtherChar, FieldInfo, TextVisualLayout,
+    # DecimalSeparator, ThousandsSeparator
+    retry(lambda: excel.Workbooks.OpenText(
+        str(txt), fmt["origin"], 1, 1, 1, False, sep == "\t", sep == ";", sep == ",", False,
+        other, sep if other else E, E, E, fmt["decimal"], "." if fmt["decimal"] == "," else ","))
+    return excel.ActiveWorkbook
 
 
 def _with_pdf_printer(excel, fn):
@@ -421,38 +666,37 @@ def pdf_to_word(session: OfficeSession, src: Path, dst: Path):
 # ---------------------------------------------------------------- PDF -> PowerPoint
 
 def pdf_to_ppt(src: Path, dst: Path, dpi: int = 200, progress=None):
-    """Svaka strana postaje slajd (verna slika strane), a tekst strane ide u beleške."""
-    import pypdfium2 as pdfium
+    """Svaka strana postaje slajd (verna slika strane), a tekst strane ide u beleške.
+    Strane crta pdfium; oštećen PDF koji pdfium ne ume da učita (npr. prekinut prenos)
+    crta PyMuPDF, koji ga popravi kao i za ostale ciljeve."""
+    try:
+        _slides(src, dst, dpi, progress, _pdfium_pages)
+    except _Broken:
+        log.info("pdfium ne može da učita %s; strane crta PyMuPDF", src)
+        _slides(src, dst, dpi, progress, _mupdf_pages)
+
+
+class _Broken(Exception):
+    pass
+
+
+def _slides(src: Path, dst: Path, dpi: int, progress, pages):
     from pptx import Presentation
     from pptx.util import Emu, Inches
 
-    with PDFIUM_LOCK:
-        pdf = _open_pdf(pdfium, src)
-    try:
-        n = len(pdf)
+    with pages(src, dpi) as (n, it):
         if n == 0:
             raise ConversionError(t("PDF nema nijednu stranu."))
-        with PDFIUM_LOCK:
-            first_w, first_h = pdf[0].get_size()
-
         prs = Presentation()
         slide_w = Inches(13.333)
-        slide_h = int(slide_w * first_h / first_w)
-        slide_h = max(Inches(1), min(slide_h, Inches(56)))
-        prs.slide_width, prs.slide_height = slide_w, Emu(slide_h)
         blank = prs.slide_layouts[6]
-
-        for i in range(n):
-            with PDFIUM_LOCK:
-                page = pdf[i]
-                pw, ph = page.get_size()
-                image = page.render(scale=dpi / 72).to_pil()
-                text = page.get_textpage().get_text_range().strip()
-                page.close()
+        for i, (pw, ph, image, text) in enumerate(it):
+            if i == 0:
+                slide_h = max(Inches(1), min(int(slide_w * ph / pw), Inches(56)))
+                prs.slide_width, prs.slide_height = slide_w, Emu(slide_h)
             buf = io.BytesIO()
             image.save(buf, format="PNG", optimize=True)
             buf.seek(0)
-
             # Uklopi stranu u slajd uz očuvane proporcije
             ratio = min(slide_w / pw, slide_h / ph)
             w, h = int(pw * ratio), int(ph * ratio)
@@ -464,9 +708,55 @@ def pdf_to_ppt(src: Path, dst: Path, dpi: int = 200, progress=None):
             if progress:
                 progress(i + 1, n)
         prs.save(str(dst))
+
+
+@contextmanager
+def _pdfium_pages(src: Path, dpi: int):
+    import pypdfium2 as pdfium
+
+    with PDFIUM_LOCK:
+        pdf = _open_pdf(pdfium, src)
+
+    def gen():
+        for i in range(len(pdf)):
+            with PDFIUM_LOCK:
+                try:
+                    page = pdf[i]
+                except pdfium.PdfiumError as e:
+                    raise _Broken from e
+                pw, ph = page.get_size()
+                image = page.render(scale=dpi / 72).to_pil()
+                text = page.get_textpage().get_text_range().strip()
+                page.close()
+            yield pw, ph, image, text
+
+    try:
+        yield len(pdf), gen()
     finally:
         with PDFIUM_LOCK:
             pdf.close()
+
+
+@contextmanager
+def _mupdf_pages(src: Path, dpi: int):
+    import pymupdf
+    from PIL import Image
+
+    try:
+        doc = pymupdf.open(stream=Path(_long(src)).read_bytes(), filetype="pdf")
+    except Exception as e:
+        raise ConversionError(t("PDF je oštećen ili nije pravi PDF.")) from e
+
+    def gen():
+        for page in doc:
+            pix = page.get_pixmap(dpi=dpi, alpha=False)
+            yield (page.rect.width, page.rect.height, Image.frombytes("RGB", (pix.width, pix.height), pix.samples),
+                   page.get_text().strip())
+
+    try:
+        yield doc.page_count, gen()
+    finally:
+        doc.close()
 
 
 def _open_pdf(pdfium, src: Path):
@@ -475,7 +765,7 @@ def _open_pdf(pdfium, src: Path):
     except pdfium.PdfiumError as e:
         if "password" in str(e).lower():
             raise ConversionError(t("PDF je zaštićen lozinkom.")) from e
-        raise ConversionError(t("Ne mogu da otvorim PDF: {e}", e=e)) from e
+        raise _Broken from e
 
 
 # ---------------------------------------------------------------- PDF -> Excel
@@ -499,14 +789,25 @@ def _detect_decimal(cells) -> str:
     return "," if comma > dot else "."
 
 
+_SPACED = re.compile(r"\d[ \u00a0]+\d")
+_SPACED_THOUS = re.compile(r"^[-+]?\d{1,3}([ \u00a0]\d{3})+([.,]\d+)?$")
+MAX_PLAIN_DIGITS = 11   # duži niz cifara je šifra (JMBG, račun, telefon), ne iznos
+
+
 def _to_number(value: str, decimal: str):
-    s = value.strip().replace(" ", "").replace(" ", "")
+    raw = value.strip()
+    if _SPACED.search(raw) and not _SPACED_THOUS.match(raw):
+        return None  # „+381 64 111“, „12 34 56“: razmak je razdvajač hiljada samo uz grupe od 3 cifre
+    s = raw.replace("\u00a0", "").replace(" ", "")
     if not s or len(s) > 20:
         return None
-    if s.startswith("0") and len(s) > 1 and s[1].isdigit():
+    bare = s.lstrip("+-")
+    if bare.startswith("0") and len(bare) > 1 and bare[1].isdigit():
         return None  # vodeće nule (šifre, telefoni) ostaju tekst
+    if sum(c.isdigit() for c in s) > 15:
+        return None  # Excel čuva samo 15 značajnih cifara
     if _NUM_PLAIN.match(s):
-        return int(s)
+        return int(s) if len(bare) <= MAX_PLAIN_DIGITS else None
     if decimal == ",":
         if _NUM_COMMA_DEC.match(s) or _NUM_DOT_THOUS.match(s):
             return float(s.replace(".", "").replace(",", "."))
@@ -516,17 +817,130 @@ def _to_number(value: str, decimal: str):
     return None
 
 
-def pdf_to_excel(src: Path, dst: Path, progress=None, selected: list[int] | None = None, one_sheet: bool = False):
-    """Tabele (sa linijama i bez njih) u listove; vidi pdf_excel.py."""
+def pdf_to_excel(src: Path, dst: Path, progress=None, selected: list[int] | None = None, one_sheet: bool = False,
+                 page_numbers: list[int] | None = None):
+    """Tabele (sa linijama i bez njih) u listove; vidi pdf_excel.py. page_numbers: pravi
+    brojevi strana originala kad je src kopija samo sa izabranim stranama."""
     import pdf_excel
 
-    pdf_excel.export(src, dst, selected=selected, one_sheet=one_sheet, progress=progress)
+    pdf_excel.export(src, dst, selected=selected, one_sheet=one_sheet, progress=progress, page_numbers=page_numbers)
 
 
 # ---------------------------------------------------------------- javni ulaz
 
 PPT_EDITABLE, PPT_IMAGES = "editable", "images"
 SLIDE_SIZE_AUTO = "auto"
+LONG_PATH = 240          # od ove dužine putanje Python biblioteke i Office traže kratku kopiju
+
+_OOXML = {".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".odt", ".ods", ".odp"}
+_APP_OF = {WORD: "Word", PPT: "PowerPoint", EXCEL: "Excel"}
+_BROKEN = re.compile(r"corrupt|trouble opening|cannot open|can't open|failed to open|empty file|format error|"
+                     r"file format|not a valid|no objects found|broken|damaged|cannot read|unable to read", re.I)
+_TEMP_BITS = re.compile(r"\s*\(?[A-Za-z]:\\[^()\n]*?\\(konv|kf_str|konv_pw)_[^\\()\n]*\\[^()\n]*\)?|"
+                        r"'?\b[0-9a-f]{8}\.(pdf|docx?|xlsx?|pptx?|csv|txt)\b'?|~kf[0-9a-f]{8}\.\w+", re.I)
+
+
+def _abspath(p) -> Path:
+    """Apsolutna putanja bez resolve(): resolve() ne radi sa putanjama preko 260 znakova."""
+    s = str(p)
+    if s.startswith("\\\\?\\"):
+        s = s[4:]
+    return Path(os.path.abspath(s))
+
+
+def _os_message(e: OSError, path: Path | None = None, folder: Path | None = None) -> str:
+    """Razumljiva poruka umesto „[WinError 5] Access is denied: '…'“."""
+    win = getattr(e, "winerror", None)
+    if path is not None and (win in (32, 33) or (isinstance(e, PermissionError) and os.path.isfile(_long(path)))):
+        return t("Fajl „{name}“ je otvoren u drugom programu. Zatvori ga i pokušaj ponovo.", name=path.name)
+    if isinstance(e, PermissionError):
+        where = folder or (path.parent if path is not None else None)
+        return t("Nemam pravo da pišem u fasciklu „{folder}“. Izaberi drugu fasciklu.", folder=where or "")
+    if win == 112 or e.errno == 28:
+        return t("Na disku nema dovoljno mesta.")
+    return t("Greška pri radu sa fajlom: {err}", err=e.strerror or e.__class__.__name__)
+
+
+def _friendly(e: Exception, kind: str, target: str, dst: Path | None = None) -> str:
+    """Poruka za korisnika iz izuzetka biblioteke ili Office-a: bez engleskih torki
+    i imena privremenih kopija."""
+    if isinstance(e, OSError) and type(e).__module__ == "builtins":
+        return _os_message(e, dst)
+    msg = _com_message(e)
+    app = _APP_OF.get(kind if target == PDF else target)
+    if _BROKEN.search(msg):
+        return t("Fajl je oštećen ili nije u ispravnom formatu.")
+    if re.search(r"no longer exist|slides you have selected", msg, re.I):
+        return t("Prezentacija nema nijedan slajd za izvoz.")
+    if msg.startswith("(-2") or "Exception occurred" in msg:
+        return t("{app} nije uspeo da obradi fajl. Fajl je možda oštećen.", app=app or "Office")
+    return _TEMP_BITS.sub("", msg).strip() or e.__class__.__name__
+
+
+def _check_source(src: Path, kind: str):
+    """Prazan ili očigledno oštećen fajl dobija jasnu grešku pre Office-a (Word bi,
+    na primer, „PDF“ od nasumičnih bajtova otvorio kao tekst i javio uspeh)."""
+    import zipfile
+
+    try:
+        size = os.path.getsize(_long(src))
+        with open(_long(src), "rb") as f:
+            head = f.read(8)
+    except OSError as e:
+        raise ConversionError(_os_message(e, src)) from e
+    if size == 0:
+        raise ConversionError(t("Fajl je prazan (0 bajtova)."))
+    if kind == PDF:
+        import pymupdf
+
+        try:
+            doc = pymupdf.open(str(src)) if len(str(src)) < LONG_PATH else \
+                pymupdf.open(stream=Path(_long(src)).read_bytes(), filetype="pdf")
+        except Exception as e:
+            raise ConversionError(t("PDF je oštećen ili nije pravi PDF.")) from e
+        with doc:
+            if not doc.needs_pass and doc.page_count == 0:
+                raise ConversionError(t("PDF je oštećen ili nema nijednu stranu."))
+    elif src.suffix.lower() in _OOXML:
+        # ZIP, ili OLE kontejner kad je fajl šifrovan lozinkom
+        ole = head.startswith(b"\xd0\xcf\x11\xe0")
+        if not ole and not (head.startswith(b"PK") and zipfile.is_zipfile(_long(src))):
+            raise ConversionError(t("Fajl je oštećen ili nije ispravan {fmt} fajl.", fmt=TARGET_LABELS[kind]))
+
+
+@contextmanager
+def _short_source(src: Path):
+    """Predugačka putanja: kopija sa kratkim imenom u %TEMP% (PyMuPDF, pdfium i Office je ne prihvataju)."""
+    if len(str(src)) < LONG_PATH:
+        yield src
+        return
+    import shutil
+    import tempfile
+
+    work = Path(tempfile.mkdtemp(prefix="konv_"))
+    try:
+        copy = work / f"{src.stem[:60]}{src.suffix}"
+        shutil.copyfile(_long(src), copy)
+        yield copy
+    finally:
+        _rmtree(work)
+
+
+def _after_file(src: Path, final: Path, opts):
+    if opts is not None:
+        try:
+            oo.after_file(src, final, opts)
+        except OSError:
+            log.exception("Ne mogu da prenesem datum na %s", final)
+
+
+def _finalize(dst: Path, final: Path) -> Path:
+    """Radni fajl (~kf…) zamenjuje postojeći; ako to ne uspe, radni fajl se briše."""
+    try:
+        return oo.finalize(dst, final)
+    except OSError as e:
+        _cleanup(dst)
+        raise ConversionError(_os_message(e, final)) from e
 
 
 def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir: str | Path | None = None,
@@ -545,8 +959,8 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
     image_opts: {"fmt", "dpi", "page", "orientation", "margin_mm"} za slike.
     opts, n, ask, reserved: ime i odredište izlaza (output_options); n je redni broj u seriji.
     Kad izlaz postoji i izabrano je „Preskoči“, diže oo.Skipped (nije ConversionError)."""
-    src = Path(src).resolve()
-    if not src.exists():
+    src = _abspath(src)
+    if not os.path.exists(_long(src)):
         raise ConversionError(t("Fajl ne postoji."))
     kind = kind_of(src)
     if kind is None:
@@ -555,16 +969,22 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
         raise ConversionError(t("Konverzija {src} → {dst} nije podržana.", src=TARGET_LABELS[kind],
                                  dst=TARGET_LABELS.get(target, target)))
 
-    folder = Path(out_dir).resolve() if out_dir else src.parent
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = _abspath(out_dir) if out_dir else src.parent
+    try:
+        os.makedirs(_long(folder), exist_ok=True)
+    except OSError as e:
+        raise ConversionError(_os_message(e, folder=folder)) from e
+    if kind != IMAGE:
+        _check_source(src, kind)
     if kind == IMAGE:
-        return _convert_images(src, src, target, folder, progress, image_opts or {}, pages)
+        return _convert_images(src, src, target, folder, progress, image_opts or {}, pages, opts, n, ask, reserved)
     if target == IMAGES:
-        with _unlocked(src, password, ask_password) as pdf:
-            return _convert_images(src, pdf, target, folder, progress, image_opts or {}, pages)
+        with _short_source(src) as short, _unlocked(short, password, ask_password) as pdf:
+            return _convert_images(src, pdf, target, folder, progress, image_opts or {}, pages,
+                                   opts, n, ask, reserved)
 
     if opts is None:
-        final = unique_path(folder / f"{src.stem}.{target}")
+        final = oo.numbered(folder / f"{src.stem}.{target}")
     else:
         name = oo.render_name(src, target, opts, n)
         final = oo.resolve_destination(folder, name, opts, ask=ask, reserved=reserved)
@@ -575,14 +995,25 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
     import page_range
 
     try:
-        if kind != PDF:
-            _office_to_pdf(session, kind, src, dst, password, ask_password, opts)
-            page_range.trim_pdf(dst, pages)
-            if kind == EXCEL and opts is not None and opts.pdf_a and not oo.make_pdfa(dst):
-                log.info("PDF/A nije moguć za %s (fontovi nisu ugrađeni); ostaje običan PDF", src)
-        else:
-            with ExitStack() as stack:
-                pdf = stack.enter_context(_unlocked(src, password, ask_password))
+        with ExitStack() as stack:
+            out = dst
+            if len(str(dst)) >= LONG_PATH:  # biblioteke pišu u kratku putanju, pa se fajl premesti
+                import tempfile
+
+                tmp = Path(tempfile.mkdtemp(prefix="konv_"))
+                stack.callback(_rmtree, tmp)
+                out = tmp / f"out.{target}"
+            if kind != PDF:
+                _office_to_pdf(session, kind, src, out, password, ask_password, opts)
+                page_range.trim_pdf(out, pages)
+                if kind == EXCEL and opts is not None and opts.pdf_a and not oo.make_pdfa(out):
+                    log.info("PDF/A nije moguć za %s (fontovi nisu ugrađeni); ostaje običan PDF", src)
+            else:
+                pdf = stack.enter_context(_short_source(src))
+                pdf = stack.enter_context(_unlocked(pdf, password, ask_password))
+                page_numbers = None
+                if target == EXCEL and not page_range.is_all(pages):
+                    page_numbers = [i + 1 for i in page_range.parse_range(pages, page_range.pdf_page_count(pdf))]
                 pdf = stack.enter_context(page_range.selected_copy(pdf, pages))
                 if ocr_enabled:
                     import ocr
@@ -590,15 +1021,20 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
                     pdf = stack.enter_context(ocr.for_target(pdf, target, ppt_mode, lang=ocr_lang or None,
                                                              progress=ocr_progress))
                 if target == WORD:
-                    _via_temp_copy(session, pdf_to_word, pdf, dst)
+                    _via_temp_copy(session, pdf_to_word, pdf, out)
                 elif target == PPT and ppt_mode == PPT_IMAGES:
-                    pdf_to_ppt(pdf, dst, progress=progress)
+                    pdf_to_ppt(pdf, out, progress=progress)
                 elif target == PPT:
                     import pdf_pptx
 
-                    pdf_pptx.convert(pdf, dst, progress=progress, slide_size=slide_size)
+                    pdf_pptx.convert(pdf, out, progress=progress, slide_size=slide_size)
                 elif target == EXCEL:
-                    pdf_to_excel(pdf, dst, progress=progress, selected=excel_selected, one_sheet=excel_one_sheet)
+                    pdf_to_excel(pdf, out, progress=progress, selected=excel_selected, one_sheet=excel_one_sheet,
+                                 page_numbers=page_numbers)
+            if out != dst and os.path.exists(out):
+                import shutil
+
+                shutil.move(str(out), _long(dst))
     except ConversionError:
         _cleanup(dst)   # samo radni fajl, nikad stari koji se prepisuje
         raise
@@ -606,17 +1042,17 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
         _cleanup(dst)
         if type(e).__name__ == "_Cancelled":  # „Otkaži“ iz batch_runner-a
             raise
-        raise ConversionError(_com_message(e)) from e
+        raise ConversionError(_friendly(e, kind, target, final)) from e
 
-    if not dst.exists() or dst.stat().st_size == 0:
+    try:
+        size = os.path.getsize(_long(dst))
+    except OSError:
+        size = 0
+    if size == 0:
         _cleanup(dst)
         raise ConversionError(t("Konverzija nije napravila izlazni fajl."))
-    final = oo.finalize(dst, final)
-    if opts is not None:
-        try:
-            oo.after_file(src, final, opts)
-        except OSError:
-            log.exception("Ne mogu da prenesem datum na %s", final)
+    final = _finalize(dst, final)
+    _after_file(src, final, opts)
     return final
 
 
@@ -641,7 +1077,6 @@ def _unlocked(src: Path, password, ask_password):
     if not pdf_password.is_encrypted(src, include_restricted=True):
         yield src
         return
-    import shutil
     import tempfile
 
     work = Path(tempfile.mkdtemp(prefix="konv_pw_"))
@@ -654,36 +1089,105 @@ def _unlocked(src: Path, password, ask_password):
             pdf_password.with_password(lambda pw: pdf_password.unlock_pdf(src, pw, dst), ask_password, known)
         yield dst
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        _rmtree(work)
 
 
-def _convert_images(src: Path, source: Path, target: str, folder: Path, progress, opts: dict, pages) -> Path:
+def _single_output(name_src: Path, date_src: Path, folder: Path, target: str, opts, n, ask, reserved, make) -> Path:
+    """Jedan izlazni fajl po šablonu imena i izboru „kad fajl postoji“; make(dst) ga pravi."""
+    name = oo.render_name(name_src, target, opts, n)
+    final = oo.resolve_destination(folder, name, opts, ask=ask, reserved=reserved)
+    if final is None:
+        raise oo.Skipped(name)
+    dst = oo.work_path(final)
+    try:
+        make(dst)
+    except BaseException:
+        _cleanup(dst)
+        raise
+    final = _finalize(dst, final)
+    _after_file(date_src, final, opts)
+    return final
+
+
+def _image_set_stem(folder: Path, stem: str, names_for, opts, ask, reserved) -> tuple[str, bool]:
+    """PDF -> slike: osnova imena (ime_str-001.png …) po izboru „kad fajl postoji“.
+    Vraća (osnova, prepiši)."""
+    def taken(names, mine_only=False):
+        return any((reserved is not None and p in reserved) or (not mine_only and os.path.lexists(_long(p)))
+                   for p in names)
+
+    names = names_for(stem)
+    choice = "broj"
+    if not taken(names):
+        choice = None
+    elif not taken(names, mine_only=True):  # izlaze ove serije nikad ne prepisujemo
+        choice = opts.conflict
+        if choice == "pitaj":
+            choice = ask(names[0]) if ask else "broj"
+        if choice not in ("broj", "prepisi"):
+            raise oo.Skipped(names[0].name)
+    overwrite = choice == "prepisi"
+    if choice == "broj":
+        k = 1
+        while taken(names_for(f"{stem} ({k})")):
+            k += 1
+        stem = f"{stem} ({k})"
+    if reserved is not None:
+        reserved.update(names_for(stem))
+    return stem, overwrite
+
+
+def _convert_images(src: Path, source: Path, target: str, folder: Path, progress, img_opts: dict, pages,
+                    opts=None, n: int = 1, ask=None, reserved=None) -> Path:
     """Slika -> PDF ili PDF -> slike. Za PDF -> slike vraća prvu sliku (ostale su pored nje).
     source je PDF koji se čita (npr. otključana kopija), a src original."""
     import images
 
     if target == IMAGES:
+        import page_range
+
+        count = page_range.pdf_page_count(source)
         wanted = None
-        if pages and str(pages).strip():
-            import page_range
-
-            wanted = [i + 1 for i in page_range.parse_range(pages, page_range.pdf_page_count(source))]
-        made = images.pdf_to_images(source, folder, fmt=opts.get("fmt", images.FMT_PNG),
-                                    dpi=int(opts.get("dpi", 150)), pages=wanted, progress=progress)
+        if pages and str(pages).strip() and not page_range.is_all(pages):
+            wanted = [i + 1 for i in page_range.parse_range(pages, count)]
+        fmt = images.norm_fmt(img_opts.get("fmt", images.FMT_PNG))
+        stem, overwrite = src.stem, False
+        if opts is not None:
+            names_for = lambda s: images.page_image_paths(folder, s, fmt, wanted or range(1, count + 1), count)
+            stem, overwrite = _image_set_stem(folder, Path(oo.render_name(src, fmt, opts, n)).stem, names_for,
+                                              opts, ask, reserved)
+        made = images.pdf_to_images(source, folder, fmt=fmt, dpi=int(img_opts.get("dpi", 150)), pages=wanted,
+                                    progress=progress, stem=stem, overwrite=overwrite)
+        for m in made:
+            _after_file(src, m, opts)
         return made[0]
-    return images.images_to_pdf([src], images.merged_pdf_path([src], folder), progress=progress,
-                                **_pdf_opts(opts))[0]
+    if opts is None:
+        return images.images_to_pdf([src], images.merged_pdf_path([src], folder), progress=progress,
+                                    **_pdf_opts(img_opts))[0]
+    return _single_output(src, src, folder, PDF, opts, n, ask, reserved,
+                          lambda dst: images.images_to_pdf([src], dst, progress=progress, title=src.stem,
+                                                           **_pdf_opts(img_opts)))
 
 
-def merge_images(files, out_dir: str | Path | None = None, progress=None, image_opts: dict | None = None) -> Path:
-    """Više slika u jedan PDF (opcija „Spoji u jedan PDF“)."""
+def merge_images(files, out_dir: str | Path | None = None, progress=None, image_opts: dict | None = None,
+                 opts: "oo.OutputOptions | None" = None, ask=None, reserved: set | None = None) -> Path:
+    """Više slika u jedan PDF (opcija „Spoji u jedan PDF“). Uz opts važe šablon imena
+    ({ime} je „<prva slika> (spojeno N slika)“), „kad fajl postoji“ i datumi prve slike."""
     import images
 
-    files = [Path(f).resolve() for f in files]
-    folder = Path(out_dir).resolve() if out_dir else files[0].parent
-    folder.mkdir(parents=True, exist_ok=True)
-    return images.images_to_pdf(files, images.merged_pdf_path(files, folder), progress=progress,
-                                **_pdf_opts(image_opts or {}))[0]
+    files = [_abspath(f) for f in files]
+    folder = _abspath(out_dir) if out_dir else files[0].parent
+    try:
+        os.makedirs(_long(folder), exist_ok=True)
+    except OSError as e:
+        raise ConversionError(_os_message(e, folder=folder)) from e
+    if opts is None:
+        return images.images_to_pdf(files, images.merged_pdf_path(files, folder), progress=progress,
+                                    **_pdf_opts(image_opts or {}))[0]
+    stem = images.merged_stem(files)
+    return _single_output(files[0].with_name(stem + files[0].suffix), files[0], folder, PDF, opts, 1, ask, reserved,
+                          lambda dst: images.images_to_pdf(files, dst, progress=progress, title=stem,
+                                                           **_pdf_opts(image_opts or {})))
 
 
 def _pdf_opts(opts: dict) -> dict:
@@ -713,13 +1217,13 @@ def _via_temp_copy(session: OfficeSession, fn, src: Path, dst: Path):
         fn(session, tmp_src, tmp_dst)
         shutil.move(str(tmp_dst), _long(dst))
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        _rmtree(work)   # kopija može biti i dešifrovan PDF: ne sme da ostane
 
 
 def _cleanup(path: Path):
     try:
-        if path.exists():
-            path.unlink()
+        if os.path.lexists(_long(path)):
+            os.remove(_long(path))
     except OSError:
         pass
 

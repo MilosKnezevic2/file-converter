@@ -151,6 +151,7 @@ class App:
         self.test_password: str | None = None  # --lozinka u --samotest režimu
         self.out_opts = oo.OutputOptions()
         self.batch_results: list[Path] = []
+        self.batch_ocr: tuple[bool, str | None] = (True, None)   # OCR uključen, jezik (za izbor tabela)
         self.tray = None                       # ikonica pored sata (--pozadina sa pystray-om)
         self.background = False
         self._quitting = False
@@ -282,7 +283,7 @@ class App:
         self.hint.bind("<Configure>", lambda e: self.hint.configure(wraplength=e.width))
         import stamp_ui
 
-        self.stamp_badge = stamp_ui.AfterConvertBadge(wrap, lambda: self._open_tools(tool="zig"))
+        self.stamp_badge = stamp_ui.AfterConvertBadge(wrap, lambda: self._open_tools(tool=self._badge_tool()))
         self._refresh_badge()
         self._update_hint()
 
@@ -312,10 +313,10 @@ class App:
         self.tree.heading("conv", text=t("KONVERZIJA"), anchor="w")
         self.tree.heading("pages", text=t("STRANE"), anchor="w")
         self.tree.heading("status", text=t("STATUS"), anchor="w")
-        self.tree.column("file", width=px(250), anchor="w")
-        self.tree.column("conv", width=px(150), anchor="w", stretch=False)
-        self.tree.column("pages", width=px(80), anchor="w", stretch=False)
-        self.tree.column("status", width=px(260), anchor="w")
+        self.tree.column("file", width=px(190), minwidth=px(80), anchor="w")
+        self.tree.column("conv", width=px(140), minwidth=px(90), anchor="w", stretch=False)
+        self.tree.column("pages", width=px(64), minwidth=px(50), anchor="w", stretch=False)
+        self.tree.column("status", width=px(220), minwidth=px(80), anchor="w")
         self.tree.tag_configure("done", foreground=C["ok"])
         self.tree.tag_configure("error", foreground=C["err"])
         self.tree.tag_configure("working", foreground=C["work"])
@@ -323,8 +324,8 @@ class App:
         self.tree.tag_configure("skipped", foreground=C["muted"])
         sb = ttk.Scrollbar(card, orient="vertical", command=self.tree.yview, style="K.Vertical.TScrollbar")
         self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")   # pre liste: na uskom prozoru klizač ne sme da nestane
         self.tree.pack(side="left", fill="both", expand=True, padx=(1, 0), pady=1)
-        sb.pack(side="right", fill="y")
         self.empty = tk.Label(card, text=t("Još nema fajlova. Prevuci ih gore ili klikni na polje."),
                               font=(ui.FONT, 10), bg=C["card"], fg=C["muted"])
         self.empty.place(relx=0.5, rely=0.55, anchor="center")
@@ -450,6 +451,14 @@ class App:
         else:
             self.ctx.pack_forget()
 
+    @staticmethod
+    def _badge_tool() -> str:
+        """Kartica PDF alata za „Podesi“: prva uključena opcija posle konverzije."""
+        import pdf_stamp
+
+        steps = pdf_stamp.after_convert_steps(load_settings())
+        return next((k for k in ("zig", "brojevi", "zastita") if k in steps), "zig")
+
     def _refresh_badge(self):
         """Oznaka „Posle konverzije u PDF: …“ (vodeni žig, brojevi, zaštita) ispod saveta."""
         self.stamp_badge.pack_forget()
@@ -492,7 +501,10 @@ class App:
         """opts: cilj iz komandne linije (--u) po fajlu; pages: strane za nove stavke (inače polje „Strane“)."""
         if pages is None:
             pages = self.pages_field.get() if self.pages_field.ok else ""
-        known = {it.path for it in self.items if not it.watch_target}
+        known: dict[Path, list[Item]] = {}
+        for it in self.items:
+            if not it.watch_target:
+                known.setdefault(it.path, []).append(it)
         skipped = 0
         for p in paths:
             p = Path(p)
@@ -505,7 +517,7 @@ class App:
                     skipped += not p.is_dir()
                     continue
                 f = f.resolve()
-                if f in known:
+                if f in known and not self._requested_again(known[f], target, opts):
                     continue
                 it = Item(path=f, target=target, pages="" if cv.kind_of(f) == cv.IMAGE else self._normalized(pages))
                 if target in cli.IMAGE_TARGETS:  # „u slike (PNG)“ iz menija → cilj „Slike“ u tom formatu
@@ -517,12 +529,25 @@ class App:
                         pass  # šifrovan ili oštećen: pravu grešku javlja konverzija
                 it.iid = self.tree.insert("", "end", values=self._row(it))
                 self.items.append(it)
-                known.add(f)
+                known.setdefault(f, []).append(it)
         if skipped:
             self.status.configure(text=tn(skipped, "Preskočen je {n} nepodržan fajl.", "Preskočena su {n} nepodržana fajla.",
                                          "Preskočeno je {n} nepodržanih fajlova."))
         self._update_page_count()
         self._refresh_buttons()
+
+    def _requested_again(self, existing: list[Item], target: str, opts) -> bool:
+        """Fajl je već u listi. Bez --u se ne dodaje ponovo. Sa --u (meni u Exploreru): isti cilj
+        se ponovo konvertuje (gotova stavka čeka), a drugi cilj dobija novu stavku (vraća True)."""
+        if opts is None or opts.target is None:
+            return False
+        want = (cv.IMAGES, target) if target in cli.IMAGE_TARGETS else (target, None)
+        same = next((i for i in existing if (i.target, i.image_fmt) == want), None)
+        if same is None:
+            return True
+        if same.status in FINISHED:
+            self._reset(same)
+        return False
 
     @staticmethod
     def _normalized(pages: str) -> str:
@@ -982,8 +1007,11 @@ class App:
         if target == wf.PNG:  # PDF → slike u PNG formatu
             target, fmt = cv.IMAGES, "png"
         path = Path(path)
-        if any(i.path == path and i.watch_target == watch_target and i.status in ("waiting", "working")
-               for i in self.items):
+        out = Path(out_dir) if out_dir else None
+        if any(i.path == path and i.watch_target == watch_target and i.out_dir == out
+               and i.status in ("waiting", "working") for i in self.items):
+            # dva pravila sa istim ciljem i izlazom: jedna konverzija je dovoljna za oba
+            self.watcher.finished(path, None, True, watch_target)
             return
         it = Item(path=path, target=target, image_fmt=fmt, out_dir=Path(out_dir) if out_dir else None,
                   watch_target=watch_target)
@@ -1024,12 +1052,14 @@ class App:
             if not out_dir.exists():
                 messagebox.showerror(t("Fascikla ne postoji"), t("Fascikla „{path}“ ne postoji. Izaberi drugu.", path=out_dir))
                 return
+        bad = set()
         for it in todo:  # pogrešno upisane strane: greška odmah, bez pokretanja konverzije
             err = pr.check(it.pages, it.page_count)
             if err:
                 it.status, it.message, it.result, it.trace = "error", err, None, ""
                 self._update_row(it)
-        todo = [i for i in todo if i.status != "error"]
+                bad.add(id(it))
+        todo = [i for i in todo if id(i) not in bad]
         if not todo:
             self._finished()
             return
@@ -1080,6 +1110,7 @@ class App:
                        post=None) -> batch_runner.Options:
         """Opcije iz podešavanja (sa podrazumevanim vrednostima) za batch_runner i converter.convert."""
         excel_mode = s.get("excel_mode", "sheets")
+        self.batch_ocr = (bool(s.get("ocr_ukljucen", True)), s.get("ocr_jezik") or None)
         kwargs = {
             "ocr_enabled": bool(s.get("ocr_ukljucen", True)),
             "ocr_lang": s.get("ocr_jezik") or None,
@@ -1126,11 +1157,16 @@ class App:
                 emit(("start", it, n, len(imgs)))
             progress = lambda d, total: emit(("page", imgs[0], d, total))
             try:
-                dst = cv.merge_images([i.path for i in imgs], out_dir, image_opts=image_opts, progress=progress)
+                kw = opts.convert_kwargs
+                dst = cv.merge_images([i.path for i in imgs], out_dir, image_opts=image_opts, progress=progress,
+                                      opts=kw.get("opts"), ask=kw.get("ask"), reserved=kw.get("reserved"))
                 if post:
                     dst = post(dst, progress=progress) or dst
                 for it in imgs:
                     emit(("done", it, dst))
+            except oo.Skipped as e:
+                for it in imgs:
+                    emit(("skipped", it, str(e)))
             except Exception as e:
                 log.exception("Spajanje slika nije uspelo")
                 import traceback
@@ -1149,10 +1185,19 @@ class App:
         """excel_mode = pick: pre izvoza korisnik bira tabele. None = fajl se preskače (Otkazano)."""
         if it.target != cv.EXCEL or not pr.is_all(it.pages) or self.self_test or it.watch_target:
             return {}   # sa izabranim stranama indeksi tabela ne bi odgovarali
+        import contextlib
+
         import pdf_excel
 
         try:
-            tables = pdf_excel.list_tables(it.path)
+            with contextlib.ExitStack() as stack:
+                pdf = it.path
+                if self.batch_ocr[0]:  # isti PDF kao pri izvozu (sken dobija tekst), inače izbor ne odgovara
+                    import ocr
+
+                    pdf = stack.enter_context(ocr.for_target(pdf, cv.EXCEL, lang=self.batch_ocr[1],
+                                                             progress=lambda d, n: emit(("ocr", it, d, n))))
+                tables = pdf_excel.list_tables(pdf)
         except Exception:  # šifrovan ili oštećen PDF: pravu grešku javlja konverzija
             return {}
         if len(tables) <= 1:
@@ -1212,7 +1257,8 @@ class App:
         elif kind == "done":
             it.status, it.result, it.message = "done", ev[2], ""
             self.last_result = ev[2]
-            self.batch_results.append(ev[2])
+            if not it.watch_target:  # „otvori rezultat/fasciklu“ važi za ručne konverzije
+                self.batch_results.append(ev[2])
             self.progress["value"] = float(self.progress["value"]) + 1  # step() bi se vratio na 0
             self._record(it, history.DONE, result=ev[2])
             if it.watch_target:
@@ -1229,10 +1275,14 @@ class App:
         elif kind == "skipped":
             it.status, it.message = "skipped", ev[2]
             self.progress["value"] = float(self.progress["value"]) + 1
+            if it.watch_target:
+                self.watcher.finished(it.path, None, False, it.watch_target, kind="preskocen")
         elif kind == "cancelled":
             it.status = "cancelled"
             if it.started:  # otkazan usred rada; oni koji nisu ni počeli se ne beleže
                 self._record(it, history.CANCELLED)
+            if it.watch_target:
+                self.watcher.finished(it.path, None, False, it.watch_target, kind="otkazan")
         elif kind == "finished":
             self._finished()
         if it is not None:
@@ -1287,7 +1337,7 @@ class App:
             self.autostart_pending = False
             if not self.cancel:
                 self.root.after(200, self._autostart)
-        if not self.cancel and any(i.watch_target and i.status == "waiting" for i in self.items):
+        if any(i.watch_target and i.status == "waiting" for i in self.items):
             self.root.after(500, self._start_watched)   # stigli iz praćenja dok je serija trajala
 
     # ------------------------------------------------------------------ ažuriranje i zatvaranje
@@ -1343,6 +1393,11 @@ def main():
     standalone = opts.selftest is not None or opts.test_error is not None
     if not standalone and not single_instance.acquire_or_forward(sys.argv[1:]):
         return  # fajlovi su predati prozoru koji je već otvoren
+    if not standalone:
+        try:  # posle pada: vrednost u registru, skriveni Office i privremene kopije
+            cv.recover_after_crash()
+        except Exception:
+            log.exception("Oporavak posle prethodnog pokretanja nije uspeo")
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # oštar tekst na ekranima sa skaliranjem
     except Exception:
@@ -1386,6 +1441,7 @@ def main():
             if app.tray is None:
                 root.iconify()   # bez pystray-a: minimizovan prozor
         update_ui.start_auto_check(root, quit_app=app._quit_for_update, can_install=app._update_blocker)
+        root.after(1200, lambda: update_ui.report_failed_install(root))
         if load_settings().get("brzina_topli_proces", True):
             root.after(1500, batch_runner.warm_up)   # topao pomoćni proces: prva konverzija kreće odmah
     try:

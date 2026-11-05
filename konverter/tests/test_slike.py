@@ -170,7 +170,8 @@ def test_separate_files(d: Path, f: dict[str, Path]):
         assert doc.page_count == 3
     again = images.images_to_pdf([f["bmp"]], sep, one_file=False)
     assert again[0].name == "slika (1).pdf"  # postojeći se ne prepisuje
-    assert images.merged_pdf_path([f["bmp"], f["png"]], d).name == "slika (spojeno 2 slika).pdf"
+    assert images.merged_pdf_path([f["bmp"], f["png"]], d).name == "slika (spojeno 2 slike).pdf"
+    assert images.merged_stem([f["bmp"]] * 5) == "slika (spojeno 5 slika)"
     assert images.merged_pdf_path([f["bmp"]], d).name == "slika.pdf"
 
 

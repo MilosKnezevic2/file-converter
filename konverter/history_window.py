@@ -204,8 +204,8 @@ class HistoryWindow(tk.Toplevel):
         self.tree.tag_configure("missing", foreground="#9AA1B0")
         sb = ttk.Scrollbar(card, orient="vertical", command=self.tree.yview, style="H.Vertical.TScrollbar")
         self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")   # pre liste: na uskom prozoru klizač ne sme da nestane
         self.tree.pack(side="left", fill="both", expand=True, padx=(1, 0), pady=1)
-        sb.pack(side="right", fill="y")
         self.empty = tk.Label(card, text="", font=(ui.FONT, 10), bg=C["card"], fg=C["muted"])
         self.tree.bind("<Double-1>", self._on_double)
         self.tree.bind("<Button-3>", self._on_right_click)
@@ -213,15 +213,16 @@ class HistoryWindow(tk.Toplevel):
 
         self.detail = tk.Label(wrap, text="", font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], justify="left",
                                anchor="w")
-        self.detail.pack(fill="x", pady=(px(6), 0))
         self.detail_err = tk.Label(wrap, text="", font=(ui.FONT, 9), bg=C["bg"], fg=C["err"], justify="left",
                                    anchor="w")
-        self.detail_err.pack(fill="x")
         for lbl in (self.detail, self.detail_err):
             lbl.bind("<Configure>", lambda e: e.widget.configure(wraplength=e.width))
 
+        # Dno i detalji se pakuju pre tabele (side=bottom): na malom prozoru skuplja se tabela, ne dugmad
         bottom = tk.Frame(wrap, bg=C["bg"])
-        bottom.pack(fill="x", pady=(px(10), 0))
+        bottom.pack(side="bottom", fill="x", pady=(px(10), 0), before=card)
+        self.detail_err.pack(side="bottom", fill="x", before=card)
+        self.detail.pack(side="bottom", fill="x", pady=(px(6), 0), before=card)
         self.info = tk.Label(bottom, text="", font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], anchor="w")
         self.info.pack(side="left", fill="x", expand=True)
         self.btn_close = FlatButton(bottom, t("Zatvori"), self.close, primary=True)
@@ -288,7 +289,11 @@ class HistoryWindow(tk.Toplevel):
                 exists_cache[path] = hist.exists(path)
             if not exists_cache[path]:
                 self.missing.add(rec["id"])
-            self.tree.insert("", "end", iid=rec["id"], values=self._row(rec), tags=(self._tag(rec),))
+            try:
+                self.tree.insert("", "end", iid=rec["id"], values=self._row(rec), tags=(self._tag(rec),))
+            except (tk.TclError, ValueError, TypeError, OSError, OverflowError):
+                log.exception("Zapis istorije se ne može prikazati: %r", rec)  # jedan loš zapis ne sme da zatvori prozor
+                self.records.pop(rec["id"], None)
         keep = [i for i in sel if i in self.records]
         if keep:
             self.tree.selection_set(keep)

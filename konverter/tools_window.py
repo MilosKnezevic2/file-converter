@@ -131,7 +131,7 @@ class ToolsWindow(tk.Toplevel):
         w, h = min(px(900), int(self.winfo_screenwidth() * 0.9)), min(px(640), int(self.winfo_screenheight() * 0.85))
         self.geometry(f"{w}x{h}+{(self.winfo_screenwidth() - w) // 2 + px(30)}"
                       f"+{max(0, (self.winfo_screenheight() - h) // 2)}")
-        self.minsize(px(760), px(520))
+        self.minsize(px(840), px(600))   # najveća kartica (Zaštita, Strane) staje cela
         _styles()
         self.dnd = _init_dnd(self)
         self._events: queue.Queue = queue.Queue()
@@ -151,6 +151,7 @@ class ToolsWindow(tk.Toplevel):
         last = self.setting("alati_tool", "merge")
         self.show(last if last in self._tools else "merge")
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda e: self._on_close() if not isinstance(e.widget, ttk.Combobox) else None)
         self.after(60, self._poll)
 
     # ------------------------------------------------------------ izgled
@@ -166,11 +167,11 @@ class ToolsWindow(tk.Toplevel):
 
         right = tk.Frame(self, bg=C["bg"], padx=px(22), pady=px(16))
         right.pack(side="left", fill="both", expand=True)
+        # Dno (status, napredak) se pakuje pre kartice: na malom prozoru skuplja se kartica
+        bottom = tk.Frame(right, bg=C["bg"])
+        bottom.pack(side="bottom", fill="x", pady=(px(12), 0))
         self.body = tk.Frame(right, bg=C["bg"])
         self.body.pack(fill="both", expand=True)
-
-        bottom = tk.Frame(right, bg=C["bg"])
-        bottom.pack(fill="x", pady=(px(12), 0))
         left = tk.Frame(bottom, bg=C["bg"])
         left.pack(side="left", fill="x", expand=True)
         self.status = tk.Label(left, text=t("Spremno."), font=(ui.FONT, 10), bg=C["bg"], fg=C["muted"],
@@ -402,17 +403,19 @@ class DropZone(tk.Canvas):
                  multiple: bool = True, height: int = 84):
         super().__init__(master, height=px(height), bg=C["bg"], highlightthickness=0, cursor="hand2")
         self.text = text
+        self.on_theme_change = lambda: self._draw(False)   # theme.refresh_window: podloga i okvir po novoj temi
         self.bind("<Configure>", lambda e: self._draw(False))
         self.bind("<Button-1>", lambda e: win.busy() or on_files(win.ask_pdfs(multiple)))
         win.enable_drop(self, on_files, self._draw)
 
     def _draw(self, active: bool):
         self.delete("all")
+        self.configure(bg=C["bg"])
         w, h, b, r = self.winfo_width(), self.winfo_height(), px(2), px(12)
         pts = [b + r, b, w - b - r, b, w - b, b, w - b, b + r, w - b, h - b - r, w - b, h - b, w - b - r, h - b,
                b + r, h - b, b, h - b, b, h - b - r, b, b + r, b, b]
         self.create_polygon(pts, smooth=True, fill=C["accent_soft"] if active else C["card"],
-                            outline=C["accent"] if active else "#B8C2D8", dash=(6, 4), width=b)
+                            outline=C["accent"] if active else C.get("dash", "#B8C2D8"), dash=(6, 4), width=b)
         self.create_text(w / 2, h / 2 - px(9), text=self.text, font=(ui.FONT, 10, "bold"), fill=C["text"])
         self.create_text(w / 2, h / 2 + px(13), text=t("ili klikni da izabereš"), font=(ui.FONT, 9),
                          fill=C["muted"])
@@ -432,13 +435,13 @@ def file_tree(parent, win: ToolsWindow, columns: list[tuple[str, str, int, bool]
                         selectmode="extended", height=4)
     for key, title, width, stretch in columns:
         tree.heading(key, text=title, anchor="w")
-        tree.column(key, width=px(width), anchor="w", stretch=stretch)
+        tree.column(key, width=px(width), anchor="w", stretch=stretch, minwidth=px(50))
     tree.tag_configure("error", foreground=C["err"])
     tree.tag_configure("done", foreground=C["ok"])
     sb = ttk.Scrollbar(card, orient="vertical", command=tree.yview, style="K.Vertical.TScrollbar")
     tree.configure(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")   # pre liste: na uskom prozoru klizač ne sme da nestane
     tree.pack(side="left", fill="both", expand=True, padx=(1, 0), pady=1)
-    sb.pack(side="right", fill="y")
     win.enable_drop(tree, on_files)
     return card, tree
 
@@ -463,8 +466,8 @@ class MergeTool(tk.Frame):
         heading(self, t("Spoji PDF-ove"), t("Fajlovi se spajaju redom iz liste. Redosled menjaš prevlačenjem "
                                              "redova ili dugmadima."))
         DropZone(self, win, t("Prevuci PDF-ove ovde"), self.add_files, height=72).pack(fill="x")
-        card, self.tree = file_tree(self, win, [("file", t("FAJL"), 330, True), ("pages", t("STRANA"), 80, False),
-                                                 ("folder", t("FASCIKLA"), 220, True)], self.add_files)
+        card, self.tree = file_tree(self, win, [("file", t("FAJL"), 240, True), ("pages", t("STRANA"), 70, False),
+                                                 ("folder", t("FASCIKLA"), 160, True)], self.add_files)
         card.pack(fill="both", expand=True, pady=(px(12), 0))
         self.tree.bind("<Delete>", lambda e: self._remove())
         self.tree.bind("<ButtonPress-1>", self._drag_start, add="+")
@@ -758,19 +761,20 @@ class PagesTool(tk.Frame):
 
         card = tk.Frame(self, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
         card.pack(fill="both", expand=True, pady=(px(10), 0))
-        self.canvas = tk.Canvas(card, bg=C["card"], highlightthickness=0, takefocus=1,
+        self.canvas = tk.Canvas(card, bg=C["card"], highlightthickness=0, takefocus=1, width=px(200), height=px(120),
                                 yscrollincrement=px(20))
         sb = ttk.Scrollbar(card, orient="vertical", command=self.canvas.yview, style="K.Vertical.TScrollbar")
         self.canvas.configure(yscrollcommand=sb.set)
-        self.canvas.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
         self.empty = tk.Label(card, text=t("Prevuci PDF ovde ili klikni na „Otvori PDF…“."), font=(ui.FONT, 10),
                               bg=C["card"], fg=C["muted"])
         self.empty.place(relx=0.5, rely=0.5, anchor="center")
         self.hint = tk.Label(self, text=t("Klik bira stranu, Ctrl+klik dodaje, Shift+klik bira opseg. "
                                           "Prevuci izabrane strane da promeniš redosled."),
-                             font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], anchor="w")
+                             font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], anchor="w", justify="left")
         self.hint.pack(fill="x", pady=(px(6), 0))
+        self.hint.bind("<Configure>", lambda e: self.hint.configure(wraplength=max(50, e.width)))
 
         c = self.canvas
         c.bind("<Configure>", lambda e: self._redraw())

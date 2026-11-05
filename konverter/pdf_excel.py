@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import median
 
@@ -26,6 +26,8 @@ os.environ.setdefault("PYMUPDF_SUGGEST_LAYOUT_ANALYZER", "0")
 _EDGE_ZONE = 0.08        # gornjih/donjih 8 % strane: zaglavlje i podnožje dokumenta
 _MIN_TEXT_ROWS = 3       # tabela bez linija mora imati bar ovoliko redova sa 2+ ćelije
 _LIST_MARK = re.compile(r"^([•◦▪▫■□●○·\-–—*]|\d{1,2}[.)]|[a-zA-Z][.)])$")
+_LABEL = re.compile(r"^[^\d:]{1,25}:(\s+\S.*)?$")   # „Datum: 12.03.2024.“, „Broj:“
+_PROSE_CHARS = 30        # red van tabele sa bar ovoliko znakova je tekst dokumenta (pasus)
 
 
 @dataclass
@@ -73,13 +75,19 @@ def list_tables(pdf: str | Path, progress=None) -> list[dict]:
 
 
 def export(pdf: str | Path, dst: str | Path, selected: list[int] | None = None, one_sheet: bool = False,
-           progress=None) -> Path:
+           progress=None, page_numbers: list[int] | None = None) -> Path:
     """Upiše tabele u .xlsx. selected = indeksi iz list_tables (None = sve).
-    Ako PDF nema nijednu tabelu, tekst svake strane ide u svoj list, podeljen u kolone."""
+    Ako PDF nema nijednu tabelu, tekst svake strane ide u svoj list, podeljen u kolone.
+    page_numbers: pravi broj strane originala za svaku stranu ovog PDF-a (kad je pdf
+    kopija samo sa izabranim stranama), da imena listova odgovaraju originalu."""
     from openpyxl import Workbook
 
     src, dst = Path(pdf), Path(dst)
     tables, page_lines = _analyze(src, progress)
+    if page_numbers:
+        real = lambda p: page_numbers[p - 1] if 0 < p <= len(page_numbers) else p
+        tables = [replace(tb, pages=[real(p) for p in tb.pages], rows=tb.rows) for tb in tables]
+        page_lines = {real(p): lines for p, lines in page_lines.items()}
     if selected is not None:
         chosen = [tables[i] for i in dict.fromkeys(selected) if 0 <= i < len(tables)]
         if not chosen:
@@ -143,6 +151,10 @@ def _analyze(src: Path, progress=None):
         doc.close()
 
     tables = _merge_across_pages(tables, free_lines, sizes)
+    _attach_continuations(tables, free_lines, sizes)
+    _attach_headers(tables, free_lines, sizes)
+    if _text_document(tables, free_lines):
+        tables = []   # pismo, CV, sadržaj: „tabela“ od dve kolone je samo deo teksta
     if len(_cache) >= 4:
         _cache.pop(next(iter(_cache)))
     _cache[key] = (tables, page_lines)
@@ -382,7 +394,27 @@ def _looks_like_table(rows: list[list[str]]) -> bool:
         col = [r[j] for r in rows if r[j]]
         if numeric < 0.15 and col and all(_LIST_MARK.match(c) for c in col):
             return False
+    if ncols == 2:
+        cols = [[r[j] for r in rows if r[j]] for j in range(2)]
+        # Kolona „Oznaka: vrednost“ (zaglavlje pisma: „Datum: …“, „Broj: …“) je spisak, ne tabela
+        if any(col and sum(bool(_LABEL.match(c)) for c in col) >= 0.6 * len(col) for col in cols):
+            return False
+        # Kratka oznaka levo i rečenica desno (CV: godine pa opis) bez brojeva je tekst
+        avg = [sum(len(c.split()) for c in col) / max(1, len(col)) for col in cols]
+        if max(avg) >= 4 and numeric < 0.15:
+            return False
     return numeric >= 0.15 or ncols >= 3 or len(multi) >= 4
+
+
+def _text_document(tables: list[Table], free: dict[int, list[_Line]]) -> bool:
+    """Dokument je tekst (pismo, CV, sadržaj + poglavlja) kad su sve „tabele“ bez linija,
+    sa dve kolone, a van njih ima više redova pasusa nego redova tabela. Tada se
+    izvozi sav tekst, umesto da se sve osim te „tabele“ izgubi."""
+    if not tables or any(tb.kind != "text" or len(tb.cols) > 2 for tb in tables):
+        return False
+    prose = sum(1 for lines in free.values() for ln in lines
+                if len(" ".join(s.text for s in ln.segs)) >= _PROSE_CHARS)
+    return prose >= sum(len(tb.rows) for tb in tables)
 
 
 # ---------------------------------------------------------------- tabela preko više strana
@@ -424,6 +456,101 @@ def _continues(a: Table, b: Table, free, sizes) -> bool:
     return True
 
 
+def _fit_row(ln: _Line, cols) -> list[str] | None:
+    """Red teksta raspoređen po kolonama tabele ili None ako ne liči na red te tabele
+    (izlazi van tabele ili jedan segment prekriva više kolona, kao pasus)."""
+    left, right = cols[0][0], cols[-1][1]
+    if ln.x0 < left - 12 or ln.x1 > right + 40:
+        return None
+    cells = [""] * len(cols)
+    for s in ln.segs:
+        spans = [j for j, (a, b) in enumerate(cols) if min(b, s.x1) - max(a, s.x0) > 0.3 * min(b - a, s.x1 - s.x0)]
+        if len(spans) > 1:
+            return None
+        j = spans[0] if spans else _col_of(s, cols)
+        cells[j] = f"{cells[j]} {s.text}".strip()
+    return cells
+
+
+def _attach_continuations(tables: list[Table], free: dict[int, list[_Line]], sizes):
+    """Poslednji redovi tabele preneti na sledeću stranu (1–2 reda nisu dovoljni da se
+    tu prepoznaju kao tabela) dodaju se tabeli, umesto da tiho nestanu."""
+    for tb in tables:
+        last, nxt = tb.pages[-1], tb.pages[-1] + 1
+        if nxt not in free:
+            continue
+        H_a, H_b = sizes[last][1], sizes[nxt][1]
+        if tb.bottom < 0.6 * H_a:
+            continue
+        if any(o is not tb and o.pages[-1] == last and o.bottom > tb.bottom for o in tables):
+            continue   # ispod nje na istoj strani ima još jedna tabela
+        if any(ln.y0 > tb.bottom - 1 and ln.y1 < H_a * (1 - _EDGE_ZONE) for ln in free[last]):
+            continue
+        first_top = min((o.top for o in tables if o.pages[0] == nxt), default=H_b)
+        cands = sorted((ln for ln in free[nxt] if ln.y1 <= first_top + 1 and ln.y0 > H_b * _EDGE_ZONE),
+                       key=lambda ln: ln.y0)
+        rows: list[tuple[_Line, list[str]]] = []
+        for ln in cands:
+            if rows and ln.y0 - rows[-1][0].y1 > 1.6 * max(rows[-1][0].h, ln.h):
+                break
+            cells = _fit_row(ln, tb.cols)
+            if cells is None:
+                break
+            rows.append((ln, cells))
+        if not rows or rows[0][0].y0 > 0.4 * H_b or sum(bool(c) for c in rows[0][1]) < min(2, len(tb.cols)):
+            continue
+        for ln, cells in rows:
+            filled = [j for j, c in enumerate(cells) if c]
+            # nastavak prelomljene ćelije (jedan segment, tekst) ide u red iznad
+            if (len(filled) == 1 and filled[0] > 0 and tb.rows and tb.rows[-1][filled[0]]
+                    and not _is_numeric(cells[filled[0]])):
+                tb.rows[-1][filled[0]] += "\n" + cells[filled[0]]
+            else:
+                tb.rows.append(cells)
+            free[nxt].remove(ln)
+        tb.pages.append(nxt)
+        tb.bottom = rows[-1][0].y1
+
+
+def _attach_headers(tables: list[Table], free: dict[int, list[_Line]], sizes):
+    """Word često ostavi red zaglavlja na dnu strane, a podatke prenese na sledeću:
+    takvo zaglavlje (1 red, ne prepoznaje se kao tabela) postaje prvi red tabele."""
+    for tb in tables:
+        p, prev = tb.pages[0], tb.pages[0] - 1
+        if prev not in free or not tb.rows:
+            continue
+        H_a, H_b = sizes[prev][1], sizes[p][1]
+        if tb.top > 0.4 * H_b or any(ln.y1 < tb.top + 1 and ln.y0 > H_b * _EDGE_ZONE for ln in free[p]):
+            continue
+        if not any(_is_numeric(c) for c in tb.rows[0] if c):
+            continue   # tabela već ima zaglavlje
+        above = max((o.bottom for o in tables if o.pages[-1] == prev), default=0.0)
+        body = sorted((ln for ln in free[prev] if ln.y1 < H_a * (1 - _EDGE_ZONE) and ln.y0 > above),
+                      key=lambda ln: ln.y0)
+        tail: list[tuple[_Line, list[str]]] = []
+        for ln in reversed(body[-3:]):
+            if tail and tail[0][0].y0 - ln.y1 > 1.6 * max(tail[0][0].h, ln.h):
+                break
+            cells = _fit_row(ln, tb.cols)
+            if cells is None:
+                break
+            tail.insert(0, (ln, cells))
+        while tail and (sum(bool(c) for c in tail[0][1]) < 2 or any(_is_numeric(c) for c in tail[0][1] if c)):
+            tail.pop(0)   # prvi red mora biti zaglavlje: bar dve ćelije, bez brojeva
+        if not tail or tail[0][0].y0 < 0.6 * H_a:
+            continue
+        tb.rows[0:0] = [cells for _, cells in tail]
+        for ln, _ in tail:
+            free[prev].remove(ln)
+        tb.pages.insert(0, prev)
+        tb.top = tail[0][0].y0
+
+
+def _has_header(tb: Table) -> bool:
+    """Prvi red je zaglavlje samo ako u njemu nema brojeva (inače je to red podataka)."""
+    return bool(tb.rows) and not any(_is_numeric(c) for c in tb.rows[0] if c)
+
+
 def _norm(row: list[str]) -> str:
     return "|".join(re.sub(r"\s+", " ", c).strip().lower() for c in row)
 
@@ -463,10 +590,12 @@ def _table_label(tb: Table) -> str:
 def _write_table(ws, tb: Table, start_row: int, decimal: str, st) -> int:
     """Upiše tabelu od reda start_row; vraća prvi slobodan red."""
     r = start_row
+    header = _has_header(tb)
     for i, row in enumerate(tb.rows):
+        head = i == 0 and header
         for j, val in enumerate(row, start=1):
             cell = ws.cell(row=r, column=j)
-            num = _number(val, decimal) if i > 0 else None
+            num = _number(val, decimal) if not head else None
             if num is None:
                 cell.value = val
             else:
@@ -474,7 +603,7 @@ def _write_table(ws, tb: Table, start_row: int, decimal: str, st) -> int:
                 if fmt:
                     cell.number_format = fmt
             cell.border, cell.alignment = st["border"], st["align"]
-            if i == 0:
+            if head:
                 cell.font, cell.fill = st["head_font"], st["head_fill"]
         r += 1
     return r
@@ -493,7 +622,8 @@ def _write_sheets(wb, tables: list[Table], decimal: str):
             base = t("Strane {a}-{b} - T{n}", a=p, b=tb.pages[-1], n=per_page[p])
         ws = wb.create_sheet(_sheet_name(base, used))
         _write_table(ws, tb, 1, decimal, st)
-        ws.freeze_panes = "A2"
+        if _has_header(tb):
+            ws.freeze_panes = "A2"
         _autofit(ws)
 
 

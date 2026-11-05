@@ -298,17 +298,32 @@ class UpdateDialog(tk.Toplevel):
         except tk.TclError:
             pass
         self.focus_force()
-        self.wait_window()
-        if prev is not None and prev.winfo_exists():
-            try:
+        try:
+            self.wait_window()
+            if prev is not None and prev.winfo_exists():
                 prev.grab_set()
-            except tk.TclError:
-                pass
+        except tk.TclError:
+            pass   # instalacija ažuriranja je upravo zatvorila aplikaciju (root više ne postoji)
         return self.result
 
 
 def show_update(parent, info: updater.UpdateInfo, quit_app=None, can_install=None) -> str | None:
     return UpdateDialog(parent, info, quit_app, can_install).run()
+
+
+def report_failed_install(root: tk.Misc) -> bool:
+    """Pri pokretanju: ako poslednja instalacija ažuriranja nije uspela (setup je vratio i
+    ponovo pokrenuo staru verziju), korisnik to vidi jednom, sa razlogom."""
+    res = updater.last_install_result()
+    if not res or res[0] != "GREŠKA":
+        return False
+    updater.mark_install_result_seen()
+    from tkinter import messagebox
+
+    messagebox.showwarning(t("Ažuriranje nije uspelo"),
+                           t("Nova verzija nije instalirana; prethodna radi kao i ranije.\n\n{err}", err=res[1]),
+                           parent=root)
+    return True
 
 
 def start_auto_check(root: tk.Misc, quit_app=None, can_install=None, delay_ms: int = 4000):

@@ -34,6 +34,7 @@ import traceback
 from collections import deque
 from concurrent.futures import BrokenExecutor, Future, ProcessPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -45,6 +46,7 @@ from i18n import t
 DIALOG_CHECK_AFTER = 8        # sekundi pre nego što proverimo da li Office čeka na neki dijalog
 HARD_TIMEOUT = 15 * 60        # posle ovoliko sekundi jedan Office fajl se prekida
 KILL_GRACE = 10               # posle otkazivanja pomoćni procesi dobijaju još ovoliko sekundi
+ABORT_GRACE = 3               # pri zatvaranju prozora: vreme da procesi obrišu nedovršene izlaze
 MAX_WORKERS = 4               # izmereno: preko 4 procesa skoro da nema dobitka (vidi belešku)
 
 AUTO, PROCESS, THREAD = "auto", "process", "thread"
@@ -113,6 +115,7 @@ def shutdown():
 
 
 _active: set = set()
+_KEY_TIME = datetime(2000, 1, 1)   # isto „vreme“ za sve stavke: {datum}/{vreme} ne razdvajaju imena
 
 
 class _Cancelled(Exception):
@@ -243,6 +246,9 @@ class _Runner:
         self.broken: list = []
         self.retried = False
         self.ix = {id(it): i for i, it in enumerate(items)}
+        # Izlazi ove serije (oo.resolve_destination ih nikad ne prepisuje). Pomoćni procesi
+        # dobijaju kopiju, pa se njihovi rezultati ovde dopisuju čim stignu.
+        self.reserved = opts.convert_kwargs.get("reserved")
 
     # ------------------------------------------------------------ zajedničko
 
@@ -256,9 +262,22 @@ class _Runner:
         return self.kwargs.get(id(item), {}).get("out_dir") or self.o.out_dir
 
     def _key(self, item) -> tuple:
-        """Dve stavke sa istim izlaznim imenom ne smeju istovremeno (unique_path bi im dao isto ime)."""
+        """Dve stavke koje bi dobile isto izlazno ime ne smeju istovremeno: obe bi videle da
+        fajl ne postoji i pisale u istu putanju. Ime se računa po šablonu (oo.render_name)
+        sa istim vremenom za sve, pa šablon „{vreme}“ pušta stavke jednu po jednu."""
         folder = self._out_dir(item) or item.path.parent
-        return (str(Path(folder)).lower(), item.path.stem.lower(), item.target)
+        kw = self.kwargs.get(id(item)) or self._base_kwargs(item)
+        name = item.path.stem
+        opts = kw.get("opts")
+        if opts is not None:
+            ext = item.target
+            if item.target == cv.IMAGES:
+                ext = (kw.get("image_opts") or {}).get("fmt", "png")
+            try:
+                name = Path(oo.render_name(item.path, ext, opts, kw.get("n", 1), now=_KEY_TIME)).stem
+            except Exception:
+                log.info("Ne mogu da izračunam ime izlaza za %s", item.path, exc_info=True)
+        return (str(Path(folder)).lower(), name.lower(), item.target)
 
     def _claim(self, item, wait: bool) -> bool:
         key = self._key(item)
@@ -394,6 +413,15 @@ class _Runner:
             self.session.kill_all()
         if self.pool is not None:
             self.pool.cancel.set()
+            # Kratko vreme da procesi sami prekinu i obrišu delimične izlaze (npr. slike strana)
+            deadline = time.monotonic() + ABORT_GRACE
+            while time.monotonic() < deadline:
+                try:
+                    if all(f.done() for f in list(self.futures)):
+                        break
+                except RuntimeError:
+                    pass
+                time.sleep(0.05)
             self.pool.terminate()
 
     # ------------------------------------------------------------ glavna traka
@@ -506,6 +534,8 @@ class _Runner:
     def _child_kwargs(self, it) -> dict:
         kw = dict(self.kwargs[id(it)])
         kw.pop("out_dir", None)
+        if isinstance(kw.get("reserved"), set):
+            kw["reserved"] = _snapshot(kw["reserved"])
         return kw
 
     def _process_end(self, it, kind, *payload):
@@ -545,6 +575,8 @@ class _Runner:
                 continue
             e = f.exception()
             if e is None:
+                if self.reserved is not None:
+                    self.reserved.add(Path(f.result()))
                 self._process_end(it, "done", Path(f.result()))
             elif isinstance(e, _Cancelled) or self.cancel.is_set():
                 self._process_end(it, "cancelled")
@@ -581,6 +613,16 @@ def _str(p) -> str | None:
     return str(p) if p else None
 
 
+def _snapshot(items: set) -> set:
+    """Kopija skupa koji glavna traka možda baš tada dopunjuje."""
+    for _ in range(20):
+        try:
+            return set(items)
+        except RuntimeError:
+            time.sleep(0.01)
+    return set()
+
+
 # ---------------------------------------------------------------- pomoćni proces
 
 _q = None
@@ -590,6 +632,9 @@ _cancel = None
 def _child_init(q, cancel_ev, language=None):
     global _q, _cancel
     _q, _cancel = q, cancel_ev
+    # Kad glavni proces nestane (pad, „End task“), pomoćni proces ne sme da ostane: drugi
+    # pomoćni procesi drže red poslova otvorenim, pa sam ne bi primetio da je ostao sam
+    threading.Thread(target=_exit_with_parent, daemon=True).start()
     try:  # spawn ne nasleđuje dnevnik ni jezik glavnog procesa
         import applog
         import i18n
@@ -603,6 +648,16 @@ def _child_init(q, cancel_ev, language=None):
         import ctypes
 
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
+    except Exception:
+        pass
+
+
+def _exit_with_parent():
+    try:
+        parent = multiprocessing.parent_process()
+        if parent is not None:
+            parent.join()
+            os._exit(0)
     except Exception:
         pass
 

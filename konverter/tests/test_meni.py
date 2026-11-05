@@ -75,12 +75,14 @@ def test_cli():
     calls = []
     orig = si.register, si.unregister
     try:
-        si.register, si.unregister = (lambda: calls.append("reg")), (lambda: calls.append("unreg"))
+        si.register = lambda **kw: calls.append(("reg", sorted(kw.get("extra_pdf_sources", ()))))
+        si.unregister = lambda: calls.append("unreg")
         assert cli.run_menu_command(cli.parse(["--registruj-meni"])) == 0
         assert cli.run_menu_command(cli.parse(["--odjavi-meni"])) == 0
-        assert calls == ["reg", "unreg"]
+        assert calls[1] == "unreg" and calls[0][0] == "reg"
+        assert ".jpg" in calls[0][1] and ".heic" in calls[0][1]   # i slike dobijaju „Konvertuj → u PDF“
 
-        def fail():
+        def fail(**kw):
             raise PermissionError("zabranjeno")
         si.register = fail
         assert cli.run_menu_command(cli.parse(["--registruj-meni"])) == 1

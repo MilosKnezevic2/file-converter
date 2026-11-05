@@ -82,6 +82,11 @@ def silent(a) -> int:
         info = ins.install(payload_path(a), options_from(a))
     except Exception as e:
         write_log(a.dnevnik, f"GREŠKA {e}")  # i18n: ne (dnevnik)
+        if a.pokreni:  # ažuriranje: aplikacija je zatvorena, a stara verzija je ostala cela
+            old = ins.Info.load(ins.default_target(options_from(a)))
+            exe = ins.default_target(options_from(a)) / (old.exe if old else "")
+            if old and exe.is_file():
+                launch(exe)
         return 1
     folder = ins.default_target(options_from(a))
     write_log(a.dnevnik, f"OK {info.version} {folder}")
@@ -129,7 +134,7 @@ class SetupWindow:
         self.dir_label.bind("<Button-1>", lambda e: self.pick_dir())
         self.show_dir()
 
-        default_desktop = not self.a.bez_desktop_precice and (bool(old.desktop_lnk) if old else True)
+        default_desktop = not self.a.bez_desktop_precice and ins.wanted_desktop(old)
         self.desktop = tk.BooleanVar(value=default_desktop)
         w.check(body, t("Napravi prečicu na radnoj površini"), self.desktop)
         w.text(body, t("Instalira se samo za tvoj nalog i ne traži administratorska prava."), muted=True)
@@ -153,7 +158,9 @@ class SetupWindow:
     def start(self):
         from tkinter import messagebox
 
-        if ins.processes_in(self.target) and not messagebox.askokcancel(
+        prev = ins.installed_location(self.opts)   # i aplikacija iz stare fascikle se zatvara
+        running = ins.processes_in(self.target) or (prev is not None and ins.processes_in(prev))
+        if running and not messagebox.askokcancel(
                 t("Konverter je otvoren"),
                 t("Konverter fajlova je sada otvoren. Zatvoriću ga da bih ga zamenio novom verzijom. Nastavi?")):
             return

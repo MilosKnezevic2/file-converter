@@ -23,6 +23,8 @@ ALT = 0x20000 if sys.platform == "win32" else 0x0008
 
 # Polja u kojima Ctrl+A, Delete, razmak, Ctrl+H (brisanje unazad u Tk), Ctrl+O/T (Tk Text)… pripadaju kucanju
 INPUT_CLASSES = {"Entry", "Text", "Spinbox", "TEntry", "TCombobox", "TSpinbox"}
+# Kontrole kojima razmak i Enter pripadaju (kvačica, radio-dugme, dugme, izbor)
+CONTROL_CLASSES = {"Checkbutton", "Radiobutton", "Button", "TCheckbutton", "TRadiobutton", "TButton"}
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,7 @@ class Shortcut:
     ctrl: bool = False
     shift: bool = False
     in_input: bool = False    # radi i dok je fokus u polju za unos
+    display: bool = False     # samo u spisku (F1): taster obrađuje lista fajlova
 
 
 G_FILES, G_CONVERT, G_TARGET, G_WINDOWS = "Fajlovi", "Konverzija", "Cilj za PDF", "Prozori"
@@ -56,12 +59,22 @@ SHORTCUTS: list[Shortcut] = [
     Shortcut("tools", "Ctrl+T", "PDF alati", G_WINDOWS, ("t",), (0x54,), ctrl=True),
     Shortcut("settings", "Ctrl+,", "Podešavanja", G_WINDOWS, ("comma",), (0xBC,), ctrl=True),  # i18n: ne
     Shortcut("help", "F1", "Spisak prečica", G_WINDOWS, ("f1",), (0x70,), in_input=True),  # i18n: ne
+    Shortcut("open_file", "Enter", "Otvori izabrani fajl", G_FILES, (), display=True),
+    Shortcut("edit_pages", "F2", "Izaberi strane", G_FILES, (), display=True),
+    Shortcut("row_menu", "Shift+F10", "Meni za izabrani red", G_FILES, (), display=True),
 ]
 
 
 def _is_input(widget) -> bool:
     try:
         return widget.winfo_class() in INPUT_CLASSES
+    except (tk.TclError, AttributeError):
+        return False
+
+
+def _is_control(widget) -> bool:
+    try:
+        return widget.winfo_class() in CONTROL_CLASSES or isinstance(widget, (FlatButton, ui_common.Segmented))
     except (tk.TclError, AttributeError):
         return False
 
@@ -75,7 +88,7 @@ def match(event) -> Shortcut | None:
     keysym = str(getattr(event, "keysym", "") or "").lower()
     keycode = getattr(event, "keycode", None)
     for sc in SHORTCUTS:
-        if sc.ctrl != ctrl or sc.shift != shift:
+        if sc.display or sc.ctrl != ctrl or sc.shift != shift:
             continue
         if keysym in sc.keysyms or (sys.platform == "win32" and keycode in sc.vks):
             return sc
@@ -96,6 +109,8 @@ def bind_shortcuts(root: tk.Misc, actions: dict) -> str:
             return None
         if _is_input(event.widget) and not sc.in_input:
             return None
+        if "space" in sc.keysyms and not sc.ctrl and _is_control(event.widget):
+            return None   # razmak na kvačici ili dugmetu radi samo njih (ne otvara i pregled)
         actions[sc.action]()
         return "break"
 
@@ -148,7 +163,7 @@ def show_shortcuts(parent: tk.Misc, available: set[str] | None = None) -> tk.Top
     card = tk.Frame(wrap, bg=C["card"], highlightthickness=1, highlightbackground=C["border"],
                     padx=px(16), pady=px(10))
     card.pack(fill="both", expand=True)
-    shown = [s for s in SHORTCUTS if available is None or s.action in available]
+    shown = [s for s in SHORTCUTS if available is None or s.action in available or s.display]
     groups = list(dict.fromkeys(s.group for s in shown))
     cols = []  # dve kolone: prva polovina grupa levo, ostatak desno
     for i in range(2 if len(groups) > 2 else 1):

@@ -155,7 +155,7 @@ def run_menu_command(opts: Options) -> int:
 
     try:
         if opts.register_menu:
-            shell_integration.register()
+            shell_integration.register(extra_pdf_sources=cv.IMAGE_EXT)  # i slike → „u PDF“
         elif opts.unregister_menu:
             shell_integration.unregister()
         return 0

@@ -68,31 +68,47 @@ def save_settings(data: dict):
         pass
 
 
+def focus_ring(widget, bg: str, thickness: int | None = None):
+    """Okvir: u boji `bg` (ivica ili nevidljiv), a u boji teksta kad widget ima fokus
+    tastature (Tk sam crta highlightcolor dok je fokus na widget-u)."""
+    widget.configure(highlightthickness=thickness or max(1, px(1.5)), highlightbackground=bg,
+                     highlightcolor=C["text"])
+
+
 class FlatButton(tk.Label):
+    """Dugme bez okvira. Dostupno i sa tastature: Tab do njega, pa Enter ili razmak."""
+
     def __init__(self, master, text, command, primary=False, **kw):
         self.primary = primary
         self.command = command
         self.enabled = True
+        kw.setdefault("takefocus", 1)
         super().__init__(master, text=text, cursor="hand2", padx=px(18), pady=px(8),
                          font=(FONT, 10, "bold" if primary else "normal"), **kw)
         self._paint(False)
         self.bind("<Enter>", lambda e: self._paint(True))
         self.bind("<Leave>", lambda e: self._paint(False))
         self.bind("<Button-1>", lambda e: self.enabled and self.command())
+        for key in ("<Return>", "<KP_Enter>", "<space>"):
+            self.bind(key, self._key)
+
+    def _key(self, _e=None):
+        if self.enabled:
+            self.command()
+        return "break"   # dijalog ne sme da obradi isti taster još jednom (npr. Enter = Sačuvaj)
 
     def _paint(self, hover):
         if not self.enabled:
-            self.configure(bg="#C9CFDB" if self.primary else C["card"], fg="#FFFFFF" if self.primary else "#A8AFBD",
-                           highlightthickness=0 if self.primary else 1, highlightbackground=C["border"])
+            self.configure(bg="#C9CFDB" if self.primary else C["card"], fg="#FFFFFF" if self.primary else "#A8AFBD")
         elif self.primary:
-            self.configure(bg=C["accent_hover"] if hover else C["accent"], fg="#FFFFFF", highlightthickness=0)
+            self.configure(bg=C["accent_hover"] if hover else C["accent"], fg="#FFFFFF")
         else:
-            self.configure(bg=C["accent_soft"] if hover else C["card"], fg=C["text"],
-                           highlightthickness=1, highlightbackground=C["border"])
+            self.configure(bg=C["accent_soft"] if hover else C["card"], fg=C["text"])
+        focus_ring(self, self.cget("bg") if self.primary else C["border"], None if self.primary else 1)
 
     def set_enabled(self, on: bool):
         self.enabled = on
-        self.configure(cursor="hand2" if on else "arrow")
+        self.configure(cursor="hand2" if on else "arrow", takefocus=1 if on else 0)
         self._paint(False)
 
     def set_text(self, text):
@@ -100,8 +116,10 @@ class FlatButton(tk.Label):
 
 
 class Segmented(tk.Frame):
+    """Izbor jedne od opcija. Sa tastature: Tab do njega, pa strelice levo/desno (Home/End)."""
+
     def __init__(self, master, options: list[tuple[str, str]], value: str, on_change):
-        super().__init__(master, bg=C["border"], padx=1, pady=1)
+        super().__init__(master, bg=C["border"], padx=1, pady=1, takefocus=1)
         self.value = value
         self.on_change = on_change
         self.labels: dict[str, tk.Label] = {}
@@ -110,7 +128,16 @@ class Segmented(tk.Frame):
             lbl.pack(side="left", padx=(0, 1))
             lbl.bind("<Button-1>", lambda e, k=key: self.select(k))
             self.labels[key] = lbl
+        for key, step in (("<Left>", -1), ("<Up>", -1), ("<Right>", 1), ("<Down>", 1),
+                          ("<Home>", -99), ("<End>", 99)):
+            self.bind(key, lambda e, s=step: self._step(s))
         self._paint()
+
+    def _step(self, step: int):
+        keys = list(self.labels)
+        i = keys.index(self.value) if self.value in keys else 0
+        self.select(keys[max(0, min(len(keys) - 1, i + step))])
+        return "break"
 
     def select(self, key):
         if key != self.value:
@@ -119,6 +146,11 @@ class Segmented(tk.Frame):
             self.on_change(key)
 
     def _paint(self):
+        try:
+            outer = self.master.cget("bg")
+        except tk.TclError:
+            outer = C["bg"]
+        focus_ring(self, outer)
         for key, lbl in self.labels.items():
             on = key == self.value
             lbl.configure(bg=C["accent"] if on else C["card"], fg="#FFFFFF" if on else C["text"],

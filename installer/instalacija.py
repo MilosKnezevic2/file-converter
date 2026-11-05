@@ -33,6 +33,9 @@ PAYLOAD_INFO = "paket.json"     # u zip-u: naziv, verzija, ime exe-a, da li apli
 PAYLOAD_APP = "app/"            # u zip-u: sadržaj onedir fascikle + Deinstaliraj.exe
 PUBLISHER = getattr(version, "PUBLISHER", version.APP_NAME)
 MENU_TIMEOUT = 60
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "KonverterFajlova"     # isto ime koristi watch_folder.enable_autostart
+LOCK_WAIT = 10.0                   # sekundi čekanja na fajl koji drži antivirus ili drugi proces
 
 
 class InstallError(Exception):
@@ -298,6 +301,20 @@ def delete_reg_key(key: str):
         pass
 
 
+def remove_autostart(folder: Path, run_key: str = RUN_KEY) -> bool:
+    """„Pokreni sa Windowsom“ (praćenje fascikli) briše se samo ako pokreće exe iz ove fascikle."""
+    root = os.path.normcase(str(Path(folder).resolve())) + os.sep
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+            cmd = str(winreg.QueryValueEx(k, RUN_VALUE)[0])
+            if root not in os.path.normcase(cmd.replace('"', "")):
+                return False
+            winreg.DeleteValue(k, RUN_VALUE)
+            return True
+    except OSError:
+        return False
+
+
 # ---------------------------------------------------------------- fajlovi
 
 def _legacy_files(folder: Path, exe: str) -> list[str]:
@@ -322,7 +339,8 @@ def _owned_files(folder: Path, exe: str) -> list[str] | None:
 
 
 def _delete_files(folder: Path, files: list[str], attempts: int = 20):
-    """Briše navedene fajlove, pa prazne fascikle odozdo. Ponavlja dok proces ne pusti fajl."""
+    """Briše navedene fajlove, pa prazne fascikle odozdo. Ponavlja dok proces ne pusti fajl.
+    Diže InstallError sa brojem fajlova koji su ostali."""
     left = list(files)
     for n in range(attempts):
         still = []
@@ -347,8 +365,38 @@ def _delete_files(folder: Path, files: list[str], attempts: int = 20):
                 break
             d = d.parent
     if left:
-        raise InstallError(t("Ne mogu da obrišem {n} fajl(ova), npr. „{f}“. Zatvori aplikaciju i pokušaj ponovo.",
-                             n=len(left), f=left[0]))
+        raise InstallError(t("Ne mogu da obrišem {n} fajl(ova), npr. „{f}“: drži ga neki program (npr. antivirus). "
+                             "Pokušaj ponovo za minut.", n=len(left), f=left[0]))
+
+
+def _move_files(src_dir: Path, dst_dir: Path, files: list[str], moved: list[str]):
+    """Premešta fajlove (isti disk, bez kopiranja) i u `moved` beleži uspele, da bi se
+    mogli vratiti. Zaključan fajl se čeka do LOCK_WAIT sekundi, pa diže PermissionError."""
+    deadline = time.time() + LOCK_WAIT
+    for rel in files:
+        src = src_dir / rel
+        if not src.exists():
+            continue
+        dst = dst_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        while True:
+            try:
+                os.replace(src, dst)
+                break
+            except PermissionError:
+                if time.time() >= deadline:
+                    raise
+                time.sleep(0.5)
+        moved.append(rel)
+
+
+def _move_back(src_dir: Path, dst_dir: Path, moved: list[str]):
+    for rel in reversed(moved):
+        try:
+            (dst_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+            os.replace(src_dir / rel, dst_dir / rel)
+        except OSError:
+            pass
 
 
 def _folder_size_kb(folder: Path, files: list[str]) -> int:
@@ -376,15 +424,23 @@ def install(payload: Path, opts: Options, progress=None, before_close=None) -> I
         if not members:
             raise InstallError(t("Instalacioni paket je prazan."))
         old_files = _owned_files(target, exe_name)
+        if old_files is None and previous is not None and _same(previous, target):
+            # Naša fascikla po registru, ali bez instalacija.json (prekinuta ranija instalacija):
+            # sve u njoj je ostatak naše instalacije
+            old_files = [p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()]
         if old_files is None:
             raise InstallError(t("Fascikla „{d}“ nije prazna i u njoj nije Konverter. Izaberi drugu.", d=target))
         old = Info.load(target)
 
-        if processes_in(target):
-            if before_close and not before_close(len(processes_in(target))):
+        other = previous if previous is not None and not _same(previous, target) else None
+        running = len(processes_in(target)) + (len(processes_in(other)) if other else 0)
+        if running:
+            if before_close and not before_close(running):
                 raise InstallError(t("Instalacija je otkazana."))
             report(0.02, t("Zatvaram Konverter…"))
             close_running(target)
+            if other:
+                close_running(other)
 
         # 1) raspakuj pored, da bi pokvaren paket ili pun disk ostavili staru verziju netaknutu
         staging = target.with_name(target.name + ".novo")
@@ -408,18 +464,31 @@ def install(payload: Path, opts: Options, progress=None, before_close=None) -> I
             shutil.rmtree(staging, ignore_errors=True)
             raise
 
-    # 2) skloni staru verziju i premesti novu na njeno mesto
+    # 2) stara verzija se premešta u rezervnu fasciklu, nova na njeno mesto. Ako bilo koji
+    #    fajl ne može da se pomeri (drži ga antivirus ili drugi program), sve se vraća:
+    #    stara verzija ostaje cela i ispravna.
     report(0.82, t("Zamenjujem fajlove…"))
-    if old_files:
-        if processes_in(target):
-            close_running(target, wait=0)
-        _delete_files(target, [f for f in old_files if f != INFO_FILE] + [INFO_FILE])
-    target.mkdir(parents=True, exist_ok=True)
-    for rel in files:
-        dst = target / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(staging / rel, dst)
+    backup = target.with_name(target.name + ".staro")
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+    moved, placed = [], []
+    try:
+        if old_files:
+            if processes_in(target):
+                close_running(target, wait=0)
+            _move_files(target, backup, [f for f in old_files if f != INFO_FILE] + [INFO_FILE], moved)
+        target.mkdir(parents=True, exist_ok=True)
+        _move_files(staging, target, files, placed)
+    except OSError as e:
+        _move_back(target, staging, placed)
+        _move_back(backup, target, moved)
+        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(backup, ignore_errors=True)
+        raise InstallError(t("Fajl „{f}“ je zauzet (drži ga neki program, npr. antivirus), pa nova verzija nije "
+                             "instalirana. Prethodna je ostala netaknuta; pokušaj ponovo za minut.",
+                             f=Path(getattr(e, "filename", "") or "?").name)) from e
     shutil.rmtree(staging, ignore_errors=True)
+    shutil.rmtree(backup, ignore_errors=True)
 
     # 3) prečice, registar, meni
     report(0.9, t("Pravim prečice…"))
@@ -429,7 +498,7 @@ def install(payload: Path, opts: Options, progress=None, before_close=None) -> I
     sm = start_menu_dir(opts) / f"{opts.app_name}.lnk"
     make_shortcut(sm, exe, t("PDF ⇄ Word · PowerPoint · Excel"))
     info.start_menu_lnk = str(sm)
-    want_desktop = opts.desktop if opts.desktop is not None else (bool(old.desktop_lnk) if old else True)
+    want_desktop = opts.desktop if opts.desktop is not None else wanted_desktop(old)
     dl = desktop_dir(opts) / f"{opts.app_name}.lnk"
     if want_desktop:
         make_shortcut(dl, exe, t("PDF ⇄ Word · PowerPoint · Excel"))
@@ -455,6 +524,18 @@ def install(payload: Path, opts: Options, progress=None, before_close=None) -> I
     return info
 
 
+def wanted_desktop(old: Info | None) -> bool:
+    """Prečica na radnoj površini pri nadogradnji: samo ako je ima i sada (korisnik je
+    mogao da je obriše); nova instalacija je dobija."""
+    if old is None:
+        return True
+    return bool(old.desktop_lnk) and Path(old.desktop_lnk).exists()
+
+
+def _same(a: Path, b: Path) -> bool:
+    return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+
+
 def _remove_previous(folder: Path, exe_name: str, new: Info):
     """Nova verzija je otišla u drugu fasciklu: stara se briše (podešavanja ostaju)."""
     old = Info.load(folder)
@@ -476,6 +557,8 @@ def _remove_previous(folder: Path, exe_name: str, new: Info):
 # ---------------------------------------------------------------- deinstalacija
 
 def uninstall(folder: Path, delete_settings: bool = False, progress=None) -> Info:
+    """Ako neki fajl ne može da se obriše, Deinstaliraj.exe, instalacija.json i ključ u
+    registru ostaju, pa se deinstalacija može ponoviti iz „Instalirane aplikacije“."""
     report = progress or (lambda f, s: None)
     info = Info.load(folder)
     if info is None:
@@ -489,13 +572,21 @@ def uninstall(folder: Path, delete_settings: bool = False, progress=None) -> Inf
             _run_app(exe, "--odjavi-meni")
         except Exception:
             pass  # deinstalacija ide dalje i bez toga
-    report(0.25, t("Brišem prečice…"))
-    _remove_file(info.start_menu_lnk)
-    _remove_file(info.desktop_lnk)
+    remove_autostart(folder)
     report(0.35, t("Brišem fajlove…"))
     me = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None
-    files = [f for f in info.files if me is None or (folder / f).resolve() != me] + [INFO_FILE]
-    _delete_files(folder, files)
+    keep = {UNINSTALL_EXE, INFO_FILE}
+    files = [f for f in info.files if f not in keep and (me is None or (folder / f).resolve() != me)]
+    try:
+        _delete_files(folder, files)
+    finally:
+        if not exe.exists():  # prečice bez programa nemaju smisla; ako je exe ostao, ostaju i one
+            report(0.7, t("Brišem prečice…"))
+            _remove_file(info.start_menu_lnk)
+            _remove_file(info.desktop_lnk)
+    rest = [f for f in (UNINSTALL_EXE, INFO_FILE) if f in info.files + [INFO_FILE]
+            and (me is None or (folder / f).resolve() != me)]
+    _delete_files(folder, rest)
     try:
         folder.rmdir()
     except OSError:

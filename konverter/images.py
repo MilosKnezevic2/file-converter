@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 
 from applog import log
-from i18n import t
+from i18n import t, tn
 
 IMAGE_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".webp",
              ".heic", ".heif"}
@@ -177,7 +177,7 @@ def _layout(w_px: int, h_px: int, dpi: float, page: str, orientation: str, margi
 
 
 def images_to_pdf(files, dst, page: str = PAGE_FIT, orientation: str = ORIENT_AUTO, margin_mm: float = 0,
-                  one_file: bool = True, progress=None) -> list[Path]:
+                  one_file: bool = True, progress=None, title: str | None = None) -> list[Path]:
     """Slike u PDF. one_file=True: sve slike u PDF `dst` (redom, TIFF sa svim stranama).
     one_file=False: `dst` je fascikla i svaka slika dobija svoj „<ime>.pdf“.
     Vraća napravljene PDF-ove."""
@@ -228,7 +228,7 @@ def images_to_pdf(files, dst, page: str = PAGE_FIT, orientation: str = ORIENT_AU
                     progress(done, len(files))
             if out is None:
                 out = _unique(dst / f"{group[0].stem}.pdf")
-            doc.set_metadata({"title": out.stem, "creator": "Konverter fajlova"})
+            doc.set_metadata({"title": title or out.stem, "creator": "Konverter fajlova"})
             try:
                 Path(_long(out)).write_bytes(doc.tobytes(garbage=3, deflate=True))
             except OSError as e:
@@ -241,11 +241,18 @@ def images_to_pdf(files, dst, page: str = PAGE_FIT, orientation: str = ORIENT_AU
     return made
 
 
-def merged_pdf_path(files, folder) -> Path:
-    """Ime za spojeni PDF: „<prva slika> (spojeno N slika).pdf“, bez prepisivanja postojećeg."""
+def merged_stem(files) -> str:
+    """„<prva slika> (spojeno N slika)“; za jednu sliku samo njeno ime."""
     files = [Path(f) for f in files]
-    name = files[0].stem if len(files) == 1 else t("{name} (spojeno {n} slika)", name=files[0].stem, n=len(files))
-    return _unique(Path(folder) / f"{name}.pdf")
+    if len(files) == 1:
+        return files[0].stem
+    return tn(len(files), "{name} (spojeno {n} sliku)", "{name} (spojeno {n} slike)", "{name} (spojeno {n} slika)",
+              name=files[0].stem)
+
+
+def merged_pdf_path(files, folder) -> Path:
+    """Ime za spojeni PDF bez prepisivanja postojećeg."""
+    return _unique(Path(folder) / f"{merged_stem(files)}.pdf")
 
 
 # ---------------------------------------------------------------- PDF -> slike
@@ -268,12 +275,25 @@ def parse_pages(text: str, count: int) -> list[int] | None:
     return sorted(pages)
 
 
-def pdf_to_images(src, out_dir, fmt: str = FMT_PNG, dpi: int = 150, pages=None, progress=None) -> list[Path]:
-    """Strane PDF-a u slike „<ime>_str-001.png“. `pages` su brojevi strana od 1 (None = sve)."""
+def norm_fmt(fmt: str) -> str:
+    return {"jpeg": FMT_JPG}.get(fmt.lower(), fmt.lower())
+
+
+def page_image_paths(out_dir, stem: str, fmt: str, pages, count: int) -> list[Path]:
+    """Imena slika koje pdf_to_images pravi za strane `pages` (od 1) PDF-a sa `count` strana."""
+    digits = max(3, len(str(count)))
+    return [Path(out_dir) / f"{stem}_str-{p:0{digits}d}.{norm_fmt(fmt)}" for p in pages]
+
+
+def pdf_to_images(src, out_dir, fmt: str = FMT_PNG, dpi: int = 150, pages=None, progress=None,
+                  stem: str | None = None, overwrite: bool = False) -> list[Path]:
+    """Strane PDF-a u slike „<ime>_str-001.png“. `pages` su brojevi strana od 1 (None = sve).
+    stem: osnova imena (podrazumevano ime PDF-a); overwrite: postojeće slike se zamenjuju,
+    inače nova slika dobija „ (1)“."""
     import pymupdf
 
     src, out_dir = Path(src), Path(out_dir)
-    fmt = {"jpeg": FMT_JPG}.get(fmt.lower(), fmt.lower())
+    fmt = norm_fmt(fmt)
     if fmt not in (FMT_PNG, FMT_JPG):
         raise ValueError(f"fmt={fmt!r}")
     if not 30 <= dpi <= 1200:
@@ -295,8 +315,8 @@ def pdf_to_images(src, out_dir, fmt: str = FMT_PNG, dpi: int = 150, pages=None, 
             raise ConversionError(t("PDF ima {n} strana, a traženo je „{opseg}“.", n=n,
                                     opseg=", ".join(map(str, bad)) or "-"))
         _mkdir(out_dir)
-        digits = max(3, len(str(n)))
-        for i, p in enumerate(nums, start=1):
+        names = page_image_paths(out_dir, stem or src.stem, fmt, nums, n)
+        for i, (p, name) in enumerate(zip(nums, names), start=1):
             page = doc[p - 1]
             zoom = dpi / 72
             area = page.rect.width * page.rect.height * zoom * zoom
@@ -306,8 +326,19 @@ def pdf_to_images(src, out_dir, fmt: str = FMT_PNG, dpi: int = 150, pages=None, 
             eff = round(zoom * 72)
             pix.set_dpi(eff, eff)
             data = pix.tobytes("png") if fmt == FMT_PNG else pix.tobytes("jpg", jpg_quality=JPEG_QUALITY)
-            dst = _unique(out_dir / f"{src.stem}_str-{p:0{digits}d}.{fmt}")
-            Path(_long(dst)).write_bytes(data)
+            if overwrite and os.path.lexists(_long(name)):
+                tmp = name.with_name(f"~kf{os.getpid()}_{name.name}")
+                Path(_long(tmp)).write_bytes(data)
+                try:
+                    os.replace(_long(tmp), _long(name))
+                except OSError as e:
+                    _remove([tmp])
+                    raise ConversionError(t("Fajl „{name}“ je otvoren u drugom programu. Zatvori ga i pokušaj ponovo.",
+                                            name=name.name)) from e
+                dst = name
+            else:
+                dst = _unique(name)
+                Path(_long(dst)).write_bytes(data)
             made.append(dst)
             if progress:
                 progress(i, len(nums))

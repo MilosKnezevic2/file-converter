@@ -151,7 +151,7 @@ def build_app(clean: bool) -> Path:
     args += collect_args() + exclude_args()
     pyinstaller(*args, str(SRC / "app.pyw"), clean=clean)
     app_dir = WORK / "dist" / version.APP_NAME
-    print(f"  očišćeno {prune(app_dir) / 1e6:.1f} MB", flush=True)
+    print(f"  očišćeno {prune(app_dir) / 1e6:.1f} MB", flush=True)  # i18n: ne (konzola build-a)
     return app_dir
 
 

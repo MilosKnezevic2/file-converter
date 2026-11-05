@@ -332,7 +332,7 @@ class PreviewWindow:
         w = self.win = tk.Toplevel(parent)
         w.title(t("Pregled — {name}", name=self.src.name))
         w.configure(bg=C["bg"])
-        w.minsize(px(640), px(420))
+        w.minsize(px(800), px(460))   # traka sa stranama i zumom staje cela (i na engleskom)
         self._place(prefs)
         self._style()
         self._build()
@@ -395,6 +395,9 @@ class PreviewWindow:
         # Gore: naslov, strane, zum
         bar = tk.Frame(wrap, bg=C["bg"])
         bar.pack(fill="x")
+        # Zum se pakuje prvi: na uskom prozoru skraćuje se naslov, ne dugmad za zum
+        zoom = tk.Frame(bar, bg=C["bg"])
+        zoom.pack(side="right")
         tk.Label(bar, text=t("Pregled"), font=(ui.FONT_TITLE, 14), bg=C["bg"], fg=C["text"]).pack(side="left")
 
         nav = tk.Frame(bar, bg=C["bg"])
@@ -415,8 +418,6 @@ class PreviewWindow:
         self.btn_next = self._icon_button(nav, "", "›", lambda: self.go(self.page + 1))
         self.btn_next.pack(side="left")
 
-        zoom = tk.Frame(bar, bg=C["bg"])
-        zoom.pack(side="right")
         self.zoom_seg = Segmented(zoom, [(ZOOM_PAGE, t("Cela strana")), (ZOOM_WIDTH, t("Prilagodi širini")),
                                          (ZOOM_100, "100%")], self._seg_value(), self.set_zoom_mode)
         self.zoom_seg.pack(side="right")
@@ -431,8 +432,8 @@ class PreviewWindow:
         bottom = tk.Frame(wrap, bg=C["bg"])
         bottom.pack(side="bottom", fill="x", pady=(px(12), 0))
         self.hint = tk.Label(bottom, text=t("← →  ili  PgUp / PgDn: strane   ·   Ctrl + točkić: zum   ·   Esc: zatvori"),
-                             font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], anchor="w")
-        self.hint.pack(side="left", fill="x", expand=True)
+                             font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], anchor="w", justify="left")
+        self.hint.bind("<Configure>", lambda e: self.hint.configure(wraplength=max(50, e.width)))
         if self.result:
             self.btn_open_result = FlatButton(bottom, t("Otvori rezultat"), lambda: self._open(self.result), primary=True)
             self.btn_open_result.pack(side="right")
@@ -441,6 +442,7 @@ class PreviewWindow:
         self.btn_open_src.pack(side="right", padx=(0, px(8)))
         self.btn_reveal = FlatButton(bottom, t("Prikaži u fascikli"), self._reveal)
         self.btn_reveal.pack(side="right", padx=(0, px(8)))
+        self.hint.pack(side="left", fill="x", expand=True, padx=(0, px(12)))   # posle dugmadi: savet se prelama
 
         # Sredina: sličice + strane
         body = tk.Frame(wrap, bg=C["bg"])

@@ -204,7 +204,8 @@ class _PageBuilder:
 
         groups = self._text_groups(blocks, used_spans, hidden)
         for group in groups:
-            group["seq"] = min(_seq_of(pymupdf.Rect(s["bbox"]), text_seq) for ln in group["lines"] for s in ln["spans"])
+            group["seq"] = min(_seq_of(pymupdf.Rect(s["bbox"]), text_seq, exact=True)
+                               for ln in group["lines"] for s in ln["spans"])
         if not dense:
             self._text_into_shapes(groups, drawings)
         for group in groups:
@@ -264,7 +265,16 @@ class _PageBuilder:
             self.notes.append(f"greška pri prepoznavanju grafikona ({e})")  # i18n: ne (samo dnevnik)
             return []
         self.notes += reasons
-        return charts
+        page = self.page.rect
+        kept = []
+        for ch in charts:
+            rects = [d["rect"] for d in drawings if id(d) in ch["used_drawings"]]
+            if any(r.x0 < page.x0 - 1 or r.y0 < page.y0 - 1 or r.x1 > page.x1 + 1 or r.y1 > page.y1 + 1
+                   for r in rects):
+                self.notes.append("grafikon je isečen ivicom strane")  # i18n: ne (samo dnevnik)
+                continue
+            kept.append(ch)
+        return kept
 
     def _text_into_shapes(self, groups, drawings):
         """Tekst centriran u zatvorenom obliku postaje tekst tog oblika."""
@@ -642,6 +652,7 @@ class _PageBuilder:
                 tf = cell.text_frame
                 tf.word_wrap = True
                 lines = text.split("\n") if text else [""]
+                tf.word_wrap = len(lines) > 1   # širi zamenski font ne sme da prelomi broj u dva reda
                 fmt = _dominant_format(inside)
                 align = PP_ALIGN.LEFT
                 # Unutrašnje margine i poravnanje se čitaju iz položaja teksta u PDF-u
@@ -656,7 +667,7 @@ class _PageBuilder:
                     top_gap, bottom_gap = ty0 - cell_rect.y0, cell_rect.y1 - ty1
                     if abs(left_gap - right_gap) < 3 and left_gap > 4:
                         align, m_l, m_r = PP_ALIGN.CENTER, 1.0, 1.0
-                    elif right_gap < left_gap - 4:
+                    elif right_gap < left_gap - 4 or (_NUMBER.match(text.strip()) and right_gap < left_gap):
                         align, m_l, m_r = PP_ALIGN.RIGHT, 1.0, max(0.0, min(right_gap, 30))
                     else:
                         m_l, m_r = max(0.0, min(left_gap, 30)), 1.0
@@ -800,6 +811,10 @@ class _PageBuilder:
         from pptx.util import Emu
 
         lines = group["lines"]
+        if max(s["size"] for ln in lines for s in ln["spans"]) * self.k / EMU < MIN_PT:
+            # PowerPoint ne zna za slova manja od 1 pt: takav tekst (mikroštampa, fusnote na
+            # umanjenom planu) ostaje verna slika umesto gomile preklopljenih slova
+            return self._picture(_union([ln["bbox"] for ln in lines]), self.page, 0)
         if group["rotated"]:
             return self._rotated_text(lines[0])
         lay = self._layout(lines)
@@ -942,7 +957,7 @@ class _PageBuilder:
 
         name, flags = span.get("font", ""), span.get("flags", 0)
         font.name = self.fonts.family(name, flags)
-        font.size = Pt(max(1.0, round(span["size"] * self.k / EMU * 2) / 2))
+        font.size = Pt(_pt(span["size"] * self.k / EMU))
         font.bold = bool(flags & 16) or "bold" in name.lower()
         font.color.rgb = _RGB("%06X" % (span.get("color", 0) & 0xFFFFFF))
 
@@ -1001,7 +1016,7 @@ class _PageBuilder:
         flags = s.get("flags", 0)
         low = name.lower()
         family = self.fonts.family(name, flags)
-        size = max(1.0, round(s["size"] * self.k / EMU * 2) / 2)
+        size = _pt(s["size"] * self.k / EMU)
         bold = bool(flags & 16) or "bold" in low or "black" in low or "heavy" in low
         italic = bool(flags & 2) or "italic" in low or "oblique" in low
         font.name = family
@@ -1013,6 +1028,14 @@ class _PageBuilder:
 
 # ====================================================================== pomoćne
 
+MIN_PT = 1.0                # najmanja veličina slova u PowerPoint-u
+
+
+def _pt(size: float) -> float:
+    """Veličina slova za PowerPoint: na desetinu poena (sz je u stotim delovima poena)."""
+    return max(MIN_PT, round(size, 1))
+
+
 def _RGB(hex6):
     from pptx.dml.color import RGBColor
     return RGBColor.from_string(hex6)
@@ -1021,6 +1044,9 @@ def _RGB(hex6):
 def _R(b):
     import pymupdf
     return pymupdf.Rect(b)
+
+
+_NUMBER = re.compile(r"^[-+(]?[\d.,\s\u00a0]*\d[\d.,]*\)?\s*%?$")
 
 
 def _rgb(c) -> str:
@@ -1187,11 +1213,22 @@ def _hidden(bbox, hidden) -> bool:
     return any(center in h for h in hidden)
 
 
-def _seq_of(rect, text_seq) -> int:
-    best = None
+def _seq_of(rect, text_seq, exact=False) -> int:
+    """Redni broj crtanja teksta u oblasti. exact: za jedan red/raspon teksta uzima se zapis
+    koji mu najviše odgovara (najveći presek u odnosu na veći od dva okvira), a ne
+    najraniji tekst koji ga samo dodiruje (npr. red dokumenta ispod oblika sa tekstom)."""
+    best, best_key = None, None
+    area = max(rect.get_area(), 1e-6)
     for r, s in text_seq:
-        if r.intersects(rect) and (best is None or s < best):
-            best = s
+        if not r.intersects(rect):
+            continue
+        if exact:
+            cover = (r & rect).get_area() / max(area, r.get_area(), 1e-6)
+            key = (-round(cover, 2), s)
+        else:
+            key = (0, s)
+        if best_key is None or key < best_key:
+            best, best_key = s, key
     return best if best is not None else 10 ** 9
 
 
@@ -1299,11 +1336,22 @@ def _dominant_format(spans):
 _STYLE_WORDS = re.compile(
     r"(bold|italic|oblique|regular|roman|book|medium|semibold|demibold|light|black|heavy|"
     r"condensed|narrow|thin|extralight|ultralight|extrabold|ultrabold)$", re.I)
+_RIBBI = {"regular", "bold", "italic", "oblique", "normal", "roman"}
+# Vrsta nepoznatog fonta po imenu. MuPDF-ova zastavica „serif“ (4) nije pouzdana: imaju je i
+# Aptos i NimbusSans, pa bi svaki nepoznat sans font postao Cambria.
+_SERIF_HINT = re.compile(r"serif|times|roman|georgia|garamond|cambria|palatino|bookman|baskerville|bodoni|"
+                         r"century|minion|constantia|didot|merriweather|tiro|antiqua|caslon|charter|cheltenham", re.I)
+_SANS_HINT = re.compile(r"sans|grotesk|gothic|helvet|arial|aptos|calibri|segoe|verdana|tahoma|roboto|lato|"
+                        r"inter|frutiger|univers|myriad|futura|gill|franklin|trebuchet|corbel|candara|nimbussan", re.I)
 
 # Standardni PDF fontovi i njihovi Windows parnjaci sa istim širinama slova
 _ALIASES = {"helvetica": "Arial", "helv": "Arial", "arial": "Arial", "times": "Times New Roman",
             "timesroman": "Times New Roman", "tiro": "Times New Roman", "courier": "Courier New",
-            "cour": "Courier New", "symbol": "Symbol", "zapfdingbats": "Wingdings"}
+            "cour": "Courier New", "symbol": "Symbol", "zapfdingbats": "Wingdings",
+            "nimbussans": "Arial", "nimbussansl": "Arial", "liberationsans": "Arial", "arimo": "Arial",
+            "nimbusroman": "Times New Roman", "nimbusromno9l": "Times New Roman", "liberationserif": "Times New Roman",
+            "tinos": "Times New Roman", "nimbusmono": "Courier New", "nimbusmonops": "Courier New",
+            "liberationmono": "Courier New", "cousine": "Courier New"}
 _FALLBACK = {"serif": ("Cambria", "Georgia", "Times New Roman"), "mono": ("Consolas", "Courier New"),
              "sans": ("Calibri", "Arial", "Segoe UI")}
 
@@ -1355,9 +1403,11 @@ class _Fonts:
                 first = name.split("&")[0].strip()
                 bold = bool(re.search(r"\b(bold|black|heavy)\b", first, re.I))
                 italic = bool(re.search(r"\b(italic|oblique)\b", first, re.I))
+                # Skidaju se samo Bold/Italic/Regular: „Times New Roman“, „Arial Narrow“ i
+                # „Segoe UI Light“ su imena porodica
                 fam = first
                 while True:
-                    stripped = re.sub(r"\s+" + _STYLE_WORDS.pattern, "", fam, flags=re.I).strip()
+                    stripped = re.sub(r"\s+(bold|italic|oblique|regular)$", "", fam, flags=re.I).strip()
                     if stripped == fam:
                         break
                     fam = stripped
@@ -1379,24 +1429,44 @@ class _Fonts:
                 family, style = ImageFont.truetype(path, 10).getname()
             except Exception:
                 continue
-            self._add(family, "Bold" in style or "Black" in style, "Italic" in style, path)
+            # getname() daje tipografsku porodicu („Aptos“, „Display Bold“); Office i PDF koriste
+            # klasičnu („Aptos Display“, podebljan): reči stila van Regular/Bold/Italic idu u ime
+            words = (style or "").split()
+            extra = [w for w in words if w.lower() not in _RIBBI]
+            fam = f"{family} {' '.join(extra)}" if extra else family
+            low = [w.lower() for w in words]
+            self._add(fam, "bold" in low, "italic" in low or "oblique" in low, path)
 
     def family(self, pdf_name: str, flags: int) -> str:
-        """„ABCDEF+TimesNewRomanPS-BoldMT“ -> „Times New Roman“."""
-        name = pdf_name.split("+", 1)[-1]
-        base = re.split(r"[,-]", name)[0]
-        base = re.sub(r"(PSMT|PS|MT)$", "", base)
+        """„ABCDEF+TimesNewRomanPS-BoldMT“ -> „Times New Roman“. Ime se skraćuje korak po
+        korak (bez stila, pa bez reči stila), a staje se na prvom instaliranom fontu, pa
+        „Aptos Narrow“ i „Aptos Display“ ostaju svoje porodice, a ne „Aptos“."""
+        name = pdf_name.split("+", 1)[-1].strip()
+        cands = [name]
+        for part in re.split(r"[,-]", name)[:1]:
+            cands.append(part)
+        base = re.sub(r"(PSMT|PS|MT)$", "", cands[-1])
+        cands.append(base)
         while True:
-            stripped = _STYLE_WORDS.sub("", base)
+            stripped = re.sub(r"[\s_]*" + _STYLE_WORDS.pattern, "", base, flags=re.I).strip()
             if stripped == base or not stripped:
                 break
             base = stripped
-        key = _norm(base)
-        if key in self.families:
-            return self.families[key]
-        if key in _ALIASES and _norm(_ALIASES[key]) in self.families:
-            return _ALIASES[key]
-        kind = "mono" if flags & 8 else "serif" if flags & 4 else "sans"
+            cands.append(base)
+        for cand in cands:
+            key = _norm(cand)
+            if key in self.families:
+                return self.families[key]
+            if key in _ALIASES and _norm(_ALIASES[key]) in self.families:
+                return _ALIASES[key]
+        if flags & 8 or re.search(r"mono|courier|consol|code", name, re.I):
+            kind = "mono"
+        elif _SANS_HINT.search(name):
+            kind = "sans"
+        elif _SERIF_HINT.search(name):
+            kind = "serif"
+        else:
+            kind = "sans"
         for cand in _FALLBACK[kind]:
             if _norm(cand) in self.families:
                 return self.families[_norm(cand)]

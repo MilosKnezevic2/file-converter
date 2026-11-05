@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -29,6 +30,7 @@ HISTORY_FILE = Path(os.environ.get("KONVERTER_ISTORIJA") or
                     Path(os.environ.get("APPDATA", Path.home())) / "Konverter" / "istorija.jsonl")
 MAX_RECORDS = 5000
 MAX_ERROR_LEN = 2000
+_TS_MAX = 4102444800      # 1. 1. 2100: ts van [0, _TS_MAX] je oštećen zapis
 
 DONE, ERROR, CANCELLED = "done", "error", "cancelled"
 STATUS_ALL, STATUS_OK, STATUS_ERROR = "all", "ok", "error"
@@ -90,6 +92,39 @@ def fold(text: str) -> str:
 
 def _line_id(line: str) -> str:
     return "h" + hashlib.sha1(line.encode("utf-8", "replace")).hexdigest()[:11]
+
+
+def _text(v) -> str | None:
+    if v is None or v == "":
+        return None
+    if isinstance(v, (list, tuple)):
+        return "\n".join(str(x) for x in v)
+    return str(v)
+
+
+def _sanitize(rec, line: str) -> dict | None:
+    """Zapis sa ispravnim tipovima ili None ako ga ne vredi prikazati."""
+    if not isinstance(rec, dict):
+        return None
+    ts = rec.get("ts", 0.0)
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts) or not 0 <= ts <= _TS_MAX:
+        return None
+    rec["ts"] = float(ts)
+    rid = rec.get("id")
+    rec["id"] = rid.strip() if isinstance(rid, str) and rid.strip() else _line_id(line)
+    rec["id"] = "".join(c for c in rec["id"] if c.isprintable() and c not in " {}\\")[:64] or _line_id(line)
+    for key in ("source", "result", "source_kind", "target", "mode", "error", "time"):
+        val = _text(rec.get(key))
+        if val is None:
+            rec.pop(key, None)
+        else:
+            rec[key] = val
+    rec["status"] = _text(rec.get("status")) or DONE
+    for key in ("duration", "source_size", "result_size"):
+        v = rec.get(key)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0):
+            rec.pop(key, None)
+    return rec
 
 
 class History:
@@ -198,20 +233,25 @@ class History:
             return
 
     def _read_all(self) -> list[dict]:
-        """Svi ispravni zapisi, od najstarijeg; oštećeni redovi se preskaču."""
+        """Svi ispravni zapisi, od najstarijeg; oštećeni redovi se preskaču, a neispravne
+        vrednosti popravljaju (prozor Istorija mora da se otvori i sa ručno izmenjenim fajlom)."""
         out = []
+        seen: set[str] = set()
         with self._st.lock:
             for raw in self._raw_lines():
-                line = raw.decode("utf-8", "replace").strip()
+                line = raw.decode("utf-8", "replace").lstrip("\ufeff").strip()
                 try:
                     rec = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(rec, dict) or not isinstance(rec.get("ts", 0), (int, float)):
+                rec = _sanitize(rec, line)
+                if rec is None:
                     continue
-                rec.setdefault("id", _line_id(line))
-                rec.setdefault("ts", 0.0)
-                rec.setdefault("status", DONE)
+                rid, n = rec["id"], 2
+                while rec["id"] in seen:  # dupli id (ili isti red dvaput): id mora biti jedinstven
+                    rec["id"] = f"{rid}-{n}"
+                    n += 1
+                seen.add(rec["id"])
                 out.append(rec)
             self._st.count = len(out)
         return out

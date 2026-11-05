@@ -24,6 +24,9 @@ from pathlib import Path
 from i18n import t
 
 FIELDS = ("ime", "format", "datum", "vreme", "brojac", "ext")
+# Engleska imena polja (interfejs na engleskom); šablon sme da koristi oba
+FIELD_ALIASES = {"name": "ime", "date": "datum", "time": "vreme", "counter": "brojac"}
+_EN_FIELDS = {v: k for k, v in FIELD_ALIASES.items()}
 PRESETS = ("{ime}", "{ime}_{format}", "{datum}_{ime}")
 CONFLICTS = ("broj", "prepisi", "preskoci", "pitaj")
 QUALITIES = ("stampa", "velicina")
@@ -82,24 +85,65 @@ class OutputOptions:
 
 # ---------------------------------------------------------------- ime izlaza
 
+def _canon(name: str) -> str:
+    return FIELD_ALIASES.get(name, name)
+
+
+def _english() -> bool:
+    import i18n
+
+    return i18n.language() != i18n.SR
+
+
+def field_label(name: str) -> str:
+    """Ime polja kako ga korisnik vidi (na engleskom {name}, {date}…)."""
+    return _EN_FIELDS.get(name, name) if _english() else name
+
+
+def _f(name: str, spec: str | None = None) -> str:
+    """„{ime}“ / „{name}“ za poruke (polje na jeziku interfejsa)."""
+    return "{" + field_label(name) + (":" + spec if spec else "") + "}"
+
+
+def fields_help() -> str:
+    """Objašnjenje polja šablona za podešavanja, sa imenima polja na jeziku interfejsa."""
+    return t("{a} ime originala · {b} PDF, Word… · {c} ekstenzija originala · {d} · {e} · "
+             "{f} redni broj u seriji (npr. {g})", a=_f("ime"), b=_f("format"), c=_f("ext"), d=_f("datum"),
+             e=_f("vreme"), f=_f("brojac"), g=_f("brojac", "03"))
+
+
+def localize_template(template: str) -> str:
+    """Šablon sa imenima polja na jeziku interfejsa (za prikaz u podešavanjima)."""
+    def sub(m):
+        name = _canon(m.group(1))
+        if name not in FIELDS:
+            return m.group(0)
+        return "{" + field_label(name) + (":" + m.group(2) if m.group(2) is not None else "") + "}"
+
+    return _FIELD.sub(sub, template)
+
+
 def validate_template(template: str) -> str | None:
     """Poruka o grešci ili None ako je šablon ispravan."""
     if not template.strip():
         return t("Šablon imena ne sme biti prazan.")
     for m in _FIELD.finditer(template):
-        if m.group(1) not in FIELDS:
+        name = _canon(m.group(1))
+        if name not in FIELDS:
             return t("Nepoznato polje {{{name}}}. Dozvoljena su: {fields}.", name=m.group(1),
-                     fields=", ".join("{" + f + "}" for f in FIELDS))
-        if m.group(1) == "brojac" and m.group(2) and not re.fullmatch(r"\d{1,2}d?", m.group(2)):
-            return t("Za {brojac} je dozvoljen samo broj cifara, npr. {brojac:03}.")
-        if m.group(1) in ("ime", "format", "ext") and m.group(2) is not None:
+                     fields=", ".join("{" + field_label(f) + "}" for f in FIELDS))
+        if name == "brojac" and m.group(2) and not re.fullmatch(r"\d{1,2}d?", m.group(2)):
+            return t("Za {polje} je dozvoljen samo broj cifara, npr. {primer}.", polje=_f("brojac"),
+                     primer=_f("brojac", "03"))
+        if name in ("ime", "format", "ext") and m.group(2) is not None:
             return t("Polje {{{name}}} nema dodatna podešavanja posle dvotačke.", name=m.group(1))
     rest = _FIELD.sub("", template)
     if "{" in rest or "}" in rest:
-        return t("Vitičaste zagrade moraju da okružuju ime polja, npr. {ime}.")
-    used = {m.group(1) for m in _FIELD.finditer(template)}
+        return t("Vitičaste zagrade moraju da okružuju ime polja, npr. {primer}.", primer=_f("ime"))
+    used = {_canon(m.group(1)) for m in _FIELD.finditer(template)}
     if not used & {"ime", "brojac", "vreme"}:
-        return t("Šablon bez {ime}, {brojac} ili {vreme} daje isto ime svim fajlovima.")
+        return t("Šablon bez {a}, {b} ili {c} daje isto ime svim fajlovima.", a=_f("ime"), b=_f("brojac"),
+                 c=_f("vreme"))
     return None
 
 
@@ -124,7 +168,7 @@ def render_name(src: str | Path, target: str, opts: OutputOptions, n: int = 1,
     labels = {**_FORMAT_LABELS, **getattr(sys.modules.get("converter"), "TARGET_LABELS", {})}
 
     def field(m: re.Match) -> str:
-        name, spec = m.group(1), m.group(2)
+        name, spec = _canon(m.group(1)), m.group(2)
         try:
             if name == "ime":
                 return src.stem

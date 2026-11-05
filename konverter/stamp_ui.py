@@ -581,8 +581,7 @@ class BrojeviStrana(_StampTool):
     def build_options(self, o):
         s = self.s
         _label(o, t("Format:")).grid(row=0, column=0, sticky="w")
-        fmt = s["zig_brojevi_format"]
-        self.fmt_var = tk.StringVar(value=t(fmt) if fmt == ps.DEFAULT_FORMAT else fmt)
+        self.fmt_var = tk.StringVar(value=ps.number_format(s))   # params() čita isti, preveden format
         self.fmt_var.trace_add("write", lambda *a: self.set("zig_brojevi_format", self.fmt_var.get()))
         ttk.Combobox(o, textvariable=self.fmt_var, values=[t(f) for f in ps.NUMBER_FORMATS], width=24,
                      font=(ui.FONT, 10)).grid(row=0, column=1, sticky="w", padx=(px(10), 0))

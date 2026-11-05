@@ -451,17 +451,20 @@ def _option_defaults(root: tk.Misc):
 def _flat_paint(self, hover):
     if not self.enabled:
         self.configure(bg=C["disabled_bg"] if self.primary else C["card"],
-                       fg=C["disabled_on"] if self.primary else C["disabled_fg"],
-                       highlightthickness=0 if self.primary else 1, highlightbackground=C["border"])
+                       fg=C["disabled_on"] if self.primary else C["disabled_fg"])
     elif self.primary:
-        self.configure(bg=C["accent_hover"] if hover else C["accent"], fg=C["on_accent"], highlightthickness=0)
+        self.configure(bg=C["accent_hover"] if hover else C["accent"], fg=C["on_accent"])
     else:
-        self.configure(bg=C["accent_soft"] if hover else C["card"], fg=C["text"],
-                       highlightthickness=1, highlightbackground=C["border"])
+        self.configure(bg=C["accent_soft"] if hover else C["card"], fg=C["text"])
+    ui_common.focus_ring(self, self.cget("bg") if self.primary else C["border"], None if self.primary else 1)
 
 
 def _segmented_paint(self):
     self.configure(bg=C["border"])
+    try:
+        ui_common.focus_ring(self, self.master.cget("bg"))
+    except tk.TclError:
+        pass
     for key, lbl in self.labels.items():
         on = key == self.value
         lbl.configure(bg=C["accent"] if on else C["card"], fg=C["on_accent"] if on else C["text"],

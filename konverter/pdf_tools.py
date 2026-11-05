@@ -35,7 +35,10 @@ class Cancelled(Exception):
 
 # ---------------------------------------------------------------- pomoćno
 
-def _open(src: str | Path):
+def _open(src: str | Path, restricted_ok: bool = False):
+    """PDF za obradu. PDF zaštićen samo lozinkom vlasnika (otvara se, ali zabranjuje štampu,
+    kopiranje ili izmene) odbija se, osim kad je restricted_ok: nova kopija bi bila bez
+    zaštite, a to je zaobilaženje ograničenja (skidanje traži lozinku vlasnika, kartica Zaštita)."""
     import pymupdf
 
     src = Path(src)
@@ -49,6 +52,10 @@ def _open(src: str | Path):
     if doc.needs_pass:
         doc.close()
         raise ToolError(t("„{name}“ je zaštićen lozinkom. Prvo ukloni lozinku.", name=src.name))
+    if not restricted_ok and (doc.metadata or {}).get("encryption"):
+        doc.close()
+        raise ToolError(t("„{name}“ je zaštićen (ograničene su štampa, kopiranje ili izmene), a nova kopija "
+                          "bi bila bez te zaštite. Prvo ukloni zaštitu u kartici Zaštita.", name=src.name))
     return doc
 
 
@@ -102,7 +109,7 @@ def _fix_levels(toc: list) -> list:
 
 
 def page_count(src: str | Path) -> int:
-    doc = _open(src)
+    doc = _open(src, restricted_ok=True)
     try:
         return doc.page_count
     finally:

@@ -7,8 +7,10 @@
     unprotect(src, dst, "lozinka")
     apply_after_convert(pdf)          # koraci uključeni u podešavanjima, nad istim fajlom
 
-Strane se broje od 1. Pozicije se računaju u vidljivom (rotiranom) okviru strane,
-pa žig i brojevi stoje uspravno i na rotiranim stranama. Tekst ide sa ugrađenim
+Strane se broje od 1. Pozicije se računaju u vidljivom (rotiranom i isečenom) okviru
+strane, pa žig i brojevi stoje uspravno i na rotiranim stranama i stranama čiji CropBox
+ne počinje u (0, 0): sve se crta na uspravnoj strani veličine vidljivog dela, koja se
+zatim postavi preko strane (_stamp). Tekst ide sa ugrađenim
 Arial fontom (č ć š đ ž); ako je fontTools dostupan, ugrađuje se samo podskup
 upotrebljenih slova. Čuvanje ide preko pdf_tools (privremeni fajl pa preimenovanje),
 pa radi i src == dst.
@@ -104,17 +106,10 @@ def get_font(text: str, bold: bool = False):
     return _font_cached(bold, "".join(sorted(set(text))))
 
 
-def _open(src: str | Path, need_edit: bool = True):
-    import pymupdf
-
-    doc = pt._open(src)
-    if need_edit and (doc.metadata or {}).get("encryption"):
-        perms = doc.permissions
-        if not perms & pymupdf.PDF_PERM_MODIFY:
-            doc.close()
-            raise ToolError(t("„{name}“ ne dozvoljava izmene (zaštićen je). Prvo ukloni zaštitu.",
-                              name=Path(src).name))
-    return doc
+def _open(src: str | Path):
+    """PDF za izmenu; zaštićen PDF (i samo lozinkom vlasnika) se odbija, jer bi rezultat
+    bio bez zaštite (vidi pdf_tools._open)."""
+    return pt._open(src)
 
 
 def _pages(doc, pages) -> list[int]:
@@ -136,18 +131,47 @@ def _rot_about(c, deg_ccw: float):
     return pymupdf.Matrix(1, 0, 0, 1, -c.x, -c.y) * pymupdf.Matrix(-deg_ccw) * pymupdf.Matrix(1, 0, 0, 1, c.x, c.y)
 
 
-def _write(page, center, angle: float, pieces, **kw):
-    """Upisuje tekst složen uspravno u vidljivim koordinatama strane, zarotiran za
-    `angle` oko `center` i ispravljen za rotaciju strane.
-    pieces = [(tačka osnovne linije, tekst, font, veličina)]."""
-    import pymupdf
+class _Overlays:
+    """Uspravne strane (veličine vidljivog dela strane) u jednom pomoćnom PDF-u. Jedan
+    dokument za ceo posao: font i slika se u rezultat prenose samo jednom. Prvo se nacrtaju
+    sve strane, pa se tek onda postavljaju (PyMuPDF ne dozvoljava izmenu izvora između dva
+    show_pdf_page)."""
 
-    cu = center * page.derotation_matrix
-    shift = cu - center
-    tw = pymupdf.TextWriter(page.rect)
-    for pos, text, font, fs in pieces:
-        tw.append(pos + shift, text, font=font, fontsize=fs)
-    tw.write_text(page, morph=(cu, pymupdf.Matrix(page.rotation + angle)), **kw)
+    def __init__(self):
+        import pymupdf
+
+        self.doc = pymupdf.open()
+
+    def new(self, page) -> int:
+        self.doc.new_page(width=page.rect.width, height=page.rect.height)
+        return self.doc.page_count - 1
+
+    def write(self, pno: int, center, angle: float, pieces, **kw):
+        """Tekst složen uspravno, zarotiran za `angle` oko `center`.
+        pieces = [(tačka osnovne linije, tekst, font, veličina)]."""
+        import pymupdf
+
+        op = self.doc[pno]
+        tw = pymupdf.TextWriter(op.rect)
+        for pos, text, font, fs in pieces:
+            tw.append(pos, text, font=font, fontsize=fs)
+        tw.write_text(op, morph=(center, pymupdf.Matrix(angle)), **kw)
+
+    def stamp(self, page, pno: int, behind: bool = False):
+        """Postavlja uspravnu stranu preko vidljivog dela strane. PyMuPDF-ove matrice
+        (derotation_matrix, TextWriter) ne računaju CropBox koji ne počinje u (0, 0) zajedno sa
+        rotacijom, pa se rotacija za to vreme skida: tada su koordinate od ugla CropBox-a."""
+        import pymupdf
+
+        rot, cb = page.rotation, page.cropbox
+        if rot:
+            page.set_rotation(0)
+        try:
+            page.show_pdf_page(pymupdf.Rect(0, 0, cb.width, cb.height), self.doc, pno, rotate=rot,
+                               overlay=not behind)
+        finally:
+            if rot:
+                page.set_rotation(rot)
 
 
 def _block(font, lines: list[str], fs: float) -> tuple[float, float]:
@@ -168,7 +192,8 @@ def _block_pieces(font, lines: list[str], fs: float, center) -> list:
 
 # ---------------------------------------------------------------- vodeni žig: tekst
 
-def _text_watermark_page(page, font, lines, font_size, color, opacity, angle, position, behind):
+def _text_watermark_page(ov: _Overlays, page, font, lines, font_size, color, opacity, angle, position) -> int:
+    """Crta žig za stranu ove veličine na novu stranu u `ov`; vraća njen broj."""
     import pymupdf
 
     vis = page.rect  # vidljiva strana, (0, 0) gore levo
@@ -200,7 +225,9 @@ def _text_watermark_page(page, font, lines, font_size, color, opacity, angle, po
                     pieces += _block_pieces(font, lines, fs, p)
     else:
         pieces = _block_pieces(font, lines, fs, c)
-    _write(page, c, ang, pieces, color=color, opacity=opacity, overlay=not behind)
+    pno = ov.new(page)
+    ov.write(pno, c, ang, pieces, color=color, opacity=opacity)
+    return pno
 
 
 def _text_watermark_doc(doc, idx, text, font_size, color, opacity, angle, position, bold, behind, progress=None):
@@ -212,9 +239,16 @@ def _text_watermark_doc(doc, idx, text, font_size, color, opacity, angle, positi
     font = get_font("".join(lines), bold)
     color = parse_color(color)
     opacity = min(1.0, max(0.02, float(opacity)))
-    for n, i in enumerate(idx, start=1):
-        _text_watermark_page(doc[i], font, lines, font_size, color, opacity, angle, position, behind)
-        _tick(progress, n, len(idx))
+    ov, made, plan = _Overlays(), {}, []   # ista veličina strane: isti žig
+    for i in idx:
+        page = doc[i]
+        size = (round(page.rect.width, 2), round(page.rect.height, 2))
+        if size not in made:
+            made[size] = _text_watermark_page(ov, page, font, lines, font_size, color, opacity, angle, position)
+        plan.append((i, made[size]))
+    for n, (i, pno) in enumerate(plan, start=1):
+        ov.stamp(doc[i], pno, behind)
+        _tick(progress, n, len(plan))
 
 
 def add_text_watermark(src, dst, text: str, font_size: float | None = None, color="#808080",
@@ -282,13 +316,18 @@ def _image_watermark_doc(doc, idx, image, scale, opacity, position, behind, marg
     if position not in IMAGE_POSITIONS:
         raise ToolError(t("Nepoznata pozicija: {p}", p=position))
     data, iw, ih = _prepare_image(image, opacity)
-    xref = 0
-    for n, i in enumerate(idx, start=1):
+    ov, made, xref, plan = _Overlays(), {}, 0, []   # slika se ugrađuje jednom, ista veličina deli stranu
+    for i in idx:
         page = doc[i]
-        for r in _image_rects(page.rect, iw, ih, scale, position, margin):
-            xref = page.insert_image(r * page.derotation_matrix, stream=None if xref else data, xref=xref,
-                                     rotate=page.rotation, overlay=not behind, keep_proportion=False)
-        _tick(progress, n, len(idx))
+        size = (round(page.rect.width, 2), round(page.rect.height, 2))
+        if size not in made:
+            made[size] = pno = ov.new(page)
+            for r in _image_rects(page.rect, iw, ih, scale, position, margin):
+                xref = ov.doc[pno].insert_image(r, stream=None if xref else data, xref=xref, keep_proportion=False)
+        plan.append((i, made[size]))
+    for n, (i, pno) in enumerate(plan, start=1):
+        ov.stamp(doc[i], pno, behind)
+        _tick(progress, n, len(plan))
 
 
 def add_image_watermark(src, dst, image, scale: float = 0.4, opacity: float = 0.3, position: str = "centar",
@@ -305,10 +344,12 @@ def add_image_watermark(src, dst, image, scale: float = 0.4, opacity: float = 0.
 
 # ---------------------------------------------------------------- brojevi strana
 
-def page_labels(count: int, fmt: str = DEFAULT_FORMAT, start: int = 1, skip_first: bool = False) -> list[str | None]:
+def page_labels(count: int, fmt: str | None = None, start: int = 1, skip_first: bool = False) -> list[str | None]:
     """Tekst za svaku stranu (None = bez broja). Prva numerisana strana dobija `start`,
     a {N} je broj poslednje numerisane strane."""
     fmt = fmt if fmt and fmt.strip() else DEFAULT_FORMAT
+    if fmt in NUMBER_FORMATS or fmt == DEFAULT_FORMAT:
+        fmt = t(fmt)   # ponuđeni formati na jeziku interfejsa
     try:
         start = int(start)
     except (TypeError, ValueError):
@@ -334,17 +375,22 @@ def _numbers_doc(doc, labels: list[str | None], position, font_size=10, color="#
     font = get_font("".join(s for s in labels if s) + "0123456789")
     fs, color = float(font_size), parse_color(color)
     todo = [(i, s) for i, s in enumerate(labels) if s]
-    for n, (i, s) in enumerate(todo, start=1):
+    ov, plan = _Overlays(), []
+    for i, s in todo:
         page = doc[i]
         vis = page.rect
         w = font.text_length(s, fontsize=fs)
         x = {"levo": margin, "desno": vis.width - margin - w}.get(horiz, (vis.width - w) / 2)
         y = margin + font.ascender * fs if vert == "gore" else vis.height - margin
-        _write(page, pymupdf.Point(x, y), 0, [(pymupdf.Point(x, y), s, font, fs)], color=color)
+        pno = ov.new(page)
+        ov.write(pno, pymupdf.Point(x, y), 0, [(pymupdf.Point(x, y), s, font, fs)], color=color)
+        plan.append((i, pno))
+    for n, (i, pno) in enumerate(plan, start=1):
+        ov.stamp(doc[i], pno)
         _tick(progress, n, len(todo))
 
 
-def add_page_numbers(src, dst, fmt: str = DEFAULT_FORMAT, position: str = "dole-centar", start: int = 1,
+def add_page_numbers(src, dst, fmt: str | None = None, position: str = "dole-centar", start: int = 1,
                      skip_first: bool = False, font_size: float = 10, color="#262626", margin: float = MARGIN,
                      progress: Progress = None) -> Path:
     """Brojevi strana. fmt sa {n} (broj strane) i {N} (ukupno). skip_first: prva strana
@@ -401,10 +447,13 @@ def protect(src, dst, user_pw: str | None = None, owner_pw: str | None = None, a
         raise ToolError(t("Upiši lozinku vlasnika (za dozvole)."))
     if user_pw and user_pw == owner_pw:
         raise ToolError(t("Lozinka za otvaranje i lozinka vlasnika moraju biti različite."))
-    doc = pt._open(src)
+    doc = pt._open(src, restricted_ok=True)
     try:
         if (doc.metadata or {}).get("encryption"):
             raise ToolError(t("„{name}“ je već zaštićen. Prvo ukloni zaštitu.", name=Path(src).name))
+        xmp = doc.get_xml_metadata() or ""
+        if "pdfaid:" in xmp:  # PDF/A zabranjuje šifrovanje: fajl više neće tvrditi da je PDF/A
+            doc.set_xml_metadata(_strip_pdfaid(xmp))
         _tick(progress, 0, 1)
         out = pt._save(doc, dst, encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw=owner_pw, user_pw=user_pw or "",
                        permissions=permissions_flags(allow_print, allow_copy, allow_edit))
@@ -447,7 +496,7 @@ def preview_source(src) -> tuple[bytes, int]:
     """Prve dve strane kao mali PDF u memoriji (za brzi pregled) i ukupan broj strana."""
     import pymupdf
 
-    doc = pt._open(src)
+    doc = pt._open(src, restricted_ok=True)
     try:
         small = pymupdf.open()
         small.insert_pdf(doc, from_page=0, to_page=min(1, doc.page_count - 1))
@@ -525,8 +574,14 @@ def image_params(s: dict) -> dict:
             "position": setting(s, "zig_slika_pozicija"), "behind": bool(setting(s, "zig_iza"))}
 
 
+def number_format(s: dict) -> str:
+    """Sačuvan format, a podrazumevani i ponuđeni (srpski) prevedeni na jezik interfejsa."""
+    fmt = setting(s, "zig_brojevi_format") or DEFAULT_FORMAT
+    return t(fmt) if fmt in NUMBER_FORMATS or fmt == DEFAULT_FORMAT else fmt
+
+
 def number_params(s: dict) -> dict:
-    return {"fmt": setting(s, "zig_brojevi_format"), "position": setting(s, "zig_brojevi_pozicija"),
+    return {"fmt": number_format(s), "position": setting(s, "zig_brojevi_pozicija"),
             "start": setting(s, "zig_brojevi_od"), "skip_first": bool(setting(s, "zig_brojevi_bez_prve")),
             "font_size": float(setting(s, "zig_brojevi_velicina"))}
 
@@ -575,6 +630,14 @@ def apply_after_convert(pdf, settings: dict | None = None, progress: Progress = 
         settings = load_settings()
     pdf = Path(pdf)
     steps = after_convert_steps(settings)
+    pdfa = None
+    if steps:
+        import output_options as oo
+
+        try:
+            pdfa = oo.pdfa_info(pdf)
+        except Exception:
+            pdfa = None
     for step in steps:
         if step == "brojevi":
             add_page_numbers(pdf, pdf, progress=progress, **number_params(settings))
@@ -589,7 +652,39 @@ def apply_after_convert(pdf, settings: dict | None = None, progress: Progress = 
                     allow_print=bool(setting(settings, "zig_zastita_stampa")),
                     allow_copy=bool(setting(settings, "zig_zastita_kopiranje")),
                     allow_edit=bool(setting(settings, "zig_zastita_izmene")), progress=progress)
+    if pdfa:
+        _fix_pdfa_claim(pdf, pdfa, steps)
     return steps
+
+
+def _fix_pdfa_claim(pdf: Path, info: tuple[str, str], steps: list[str]):
+    """Dorada menja PDF/A: šifrovanje je u PDF/A zabranjeno (oznaka se uklanja), a dodat
+    tekst nije tagovan (PDF/A-xa postaje xb). Fajl ne sme da tvrdi nešto što nije."""
+    import re
+
+    import pymupdf
+
+    part, conf = info
+    if "zastita" in steps:
+        log.info("PDF/A i zaštita lozinkom ne idu zajedno: %s više nije PDF/A", pdf)
+        return   # oznaka je već uklonjena pre šifrovanja (protect)
+    with pymupdf.open(stream=pdf.read_bytes()) as doc:
+        xmp = doc.get_xml_metadata() or ""
+        if part == "1":   # PDF/A-1 ne dozvoljava providnost žiga
+            fixed = _strip_pdfaid(xmp)
+        else:
+            fixed = re.sub(r"(pdfaid:conformance(?:>|=[\"'])\s*)[Aa]", r"\1B", xmp)
+        if fixed == xmp:
+            return
+        doc.set_xml_metadata(fixed)
+        pt._save(doc, pdf)
+
+
+def _strip_pdfaid(xmp: str) -> str:
+    import re
+
+    xmp = re.sub(r"<pdfaid:\w+>[^<]*</pdfaid:\w+>", "", xmp)
+    return re.sub(r"\s+pdfaid:\w+=(\"[^\"]*\"|'[^']*')", "", xmp)
 
 
 def after_convert_post(dst, settings: dict | None = None, progress: Progress = None) -> Path:

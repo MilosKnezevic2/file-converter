@@ -161,7 +161,7 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "Margine su prevelike za izabranu veličinu strane.": "The margins are too large for the selected page size.",
     "Slika „{name}“ ne može da se ubaci u PDF: {err}": "The image “{name}” can't be added to the PDF: {err}",
     "Ne mogu da sačuvam „{name}“: {err}": "Can't save “{name}”: {err}",
-    "{name} (spojeno {n} slika)": "{name} ({n} images merged)",
+    "{name} (spojeno {n} sliku)": ("{name} ({n} image merged)", "{name} ({n} images merged)"),
     "Neispravan opseg strana: „{opseg}“.": "Invalid page range: “{opseg}”.",
     "PDF ima {n} strana, a traženo je „{opseg}“.": "The PDF has {n} pages, but “{opseg}” was requested.",
     "Ne mogu da napravim slike iz PDF-a: {err}": "Can't create images from the PDF: {err}",
@@ -180,12 +180,13 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     # ------------------------------------------------------------ output_options.py ({ime}, {brojac}, {vreme} su imena polja)
     "Šablon imena ne sme biti prazan.": "The name template can't be empty.",
     "Nepoznato polje {{{name}}}. Dozvoljena su: {fields}.": "Unknown field {{{name}}}. Allowed: {fields}.",
-    "Za {brojac} je dozvoljen samo broj cifara, npr. {brojac:03}.":
-        "Only the number of digits is allowed for {brojac}, e.g. {brojac:03}.",
+    "Za {polje} je dozvoljen samo broj cifara, npr. {primer}.":
+        "Only the number of digits is allowed for {polje}, e.g. {primer}.",
     "Polje {{{name}}} nema dodatna podešavanja posle dvotačke.": "The field {{{name}}} has no extra settings after a colon.",
-    "Vitičaste zagrade moraju da okružuju ime polja, npr. {ime}.": "Curly braces must surround a field name, e.g. {ime}.",
-    "Šablon bez {ime}, {brojac} ili {vreme} daje isto ime svim fajlovima.":
-        "A template without {ime}, {brojac} or {vreme} gives every file the same name.",
+    "Vitičaste zagrade moraju da okružuju ime polja, npr. {primer}.":
+        "Curly braces must surround a field name, e.g. {primer}.",
+    "Šablon bez {a}, {b} ili {c} daje isto ime svim fajlovima.":
+        "A template without {a}, {b} or {c} gives every file the same name.",
 
     # ------------------------------------------------------------ page_range.py, page_range_ui.py
     "sve": "all",
@@ -265,9 +266,9 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
 
     # ------------------------------------------------------------ settings_dialog.py
     "Ime izlaznog fajla": "Output file name",
-    "{ime} ime originala · {format} PDF, Word… · {ext} ekstenzija originala · {datum} · {vreme} · {brojac} redni broj u seriji (npr. {brojac:03})":
-        "{ime} original name · {format} PDF, Word… · {ext} original extension · {datum} date · {vreme} time · "
-        "{brojac} number in the batch (e.g. {brojac:03})",
+    "{a} ime originala · {b} PDF, Word… · {c} ekstenzija originala · {d} · {e} · {f} redni broj u seriji (npr. {g})":
+        "{a} original name · {b} PDF, Word… · {c} original extension · {d} date · {e} time · "
+        "{f} number in the batch (e.g. {g})",
     "Ako fajl sa tim imenom već postoji": "If a file with that name already exists",
     "Dodaj broj": "Add a number",
     "Prepiši": "Overwrite",
@@ -827,4 +828,35 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "Brišem prečice…": "Deleting shortcuts…",
     "Brišem fajlove…": "Deleting files…",
     "Brišem podešavanja…": "Deleting settings…",
+
+    # ------------------------------------------------------------ ispravke posle provere
+    "Greška pri radu sa fajlom: {err}": "File error: {err}",
+    "Fajl „{name}“ je otvoren u drugom programu. Zatvori ga i pokušaj ponovo.":
+        "“{name}” is open in another program. Close it and try again.",
+    "Nemam pravo da pišem u fasciklu „{folder}“. Izaberi drugu fasciklu.":
+        "I'm not allowed to write to the folder “{folder}”. Choose another folder.",
+    "Fajl je oštećen ili nije u ispravnom formatu.": "The file is damaged or not in a valid format.",
+    "Prezentacija nema nijedan slajd za izvoz.": "The presentation has no slides to export.",
+    "{app} nije uspeo da obradi fajl. Fajl je možda oštećen.": "{app} couldn't process the file. It may be damaged.",
+    "Fajl je prazan (0 bajtova).": "The file is empty (0 bytes).",
+    "PDF je oštećen ili nije pravi PDF.": "The PDF is damaged or not a real PDF.",
+    "PDF je oštećen ili nema nijednu stranu.": "The PDF is damaged or has no pages.",
+    "Fajl je oštećen ili nije ispravan {fmt} fajl.": "The file is damaged or not a valid {fmt} file.",
+    "„{name}“ je zaštićen (ograničene su štampa, kopiranje ili izmene), a nova kopija bi bila bez te zaštite. "
+    "Prvo ukloni zaštitu u kartici Zaštita.":
+        "“{name}” is protected (printing, copying or editing is restricted), and a new copy would lose that "
+        "protection. Remove the protection on the Protection tab first.",
+    "Izveštaj": "Report",
+    "Ažuriranje nije uspelo": "Update failed",
+    "Nova verzija nije instalirana; prethodna radi kao i ranije.\n\n{err}":
+        "The new version was not installed; the previous one works as before.\n\n{err}",
+    "Ne mogu da obrišem {n} fajl(ova), npr. „{f}“: drži ga neki program (npr. antivirus). Pokušaj ponovo za minut.":
+        "Can't delete {n} file(s), e.g. “{f}”: a program (such as antivirus) is holding it. Try again in a minute.",
+    "Fajl „{f}“ je zauzet (drži ga neki program, npr. antivirus), pa nova verzija nije instalirana. "
+    "Prethodna je ostala netaknuta; pokušaj ponovo za minut.":
+        "The file “{f}” is in use (a program such as antivirus is holding it), so the new version was not "
+        "installed. The previous one is untouched; try again in a minute.",
+    "Otvori izabrani fajl": "Open the selected file",
+    "Izaberi strane": "Choose pages",
+    "Meni za izabrani red": "Menu for the selected row",
 }

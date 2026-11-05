@@ -10,6 +10,7 @@ applog.install_excepthooks(). Samo iz glavnog (Tk) thread-a.
 from __future__ import annotations
 
 import datetime
+import sys
 import tkinter as tk
 from tkinter import ttk
 
@@ -157,7 +158,7 @@ class ErrorDialog(tk.Toplevel):
         self.btn_copy = FlatButton(self.btns, t("Kopiraj detalje"), self.copy)
         self.btn_copy.pack(side="right", padx=(0, px(8)))
         self.btn_folder = FlatButton(self.btns, t("Otvori fasciklu dnevnika"), self.open_folder)
-        self.btn_folder.pack(side="left")
+        self.btn_folder.pack(side="left", padx=(0, px(16)))   # razmak i kad širinu određuju dugmad
 
         self.expanded = False
         self.set_expanded(False)
@@ -176,6 +177,10 @@ class ErrorDialog(tk.Toplevel):
             self.box.pack_forget()
             self.resizable(False, False)
             self.geometry("")   # vrati prirodnu veličinu posle ručne promene
+        # Promena stila prozora (resizable) vraća svetlu naslovnu traku: tamnu treba postaviti ponovo
+        theme = sys.modules.get("theme")
+        if theme is not None and hasattr(theme, "is_dark") and theme.is_dark():
+            self.after_idle(lambda: self.winfo_exists() and theme.set_dark_titlebar(self, True))
 
     def copy(self):
         if copy_to_clipboard(self, self.details):

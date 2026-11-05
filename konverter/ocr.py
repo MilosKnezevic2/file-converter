@@ -38,6 +38,8 @@ MODE_SEARCHABLE, MODE_EDITABLE = "searchable", "editable"
 DPI = 300                   # rezolucija za prepoznavanje
 BACKGROUND_DPI = 200        # rezolucija slike koja ostaje ispod vidljivog teksta
 MIN_TEXT_CHARS = 15         # manje od ovoliko pravih slova = strana nema tekst
+STAMP_CHARS = 150           # do ovoliko slova u najviše STAMP_LINES redova: samo žig, broj strane ili „Scanned by…“
+STAMP_LINES = 4
 MIN_IMAGE_COVER = 0.5       # slika pokriva bar pola strane = sken
 FONT_NAME = "kfocr"
 _GOOD_WORD = re.compile(r"^[(\"„]?([^\W\d_]{2,}|[^\W\d_]|\d+([.,:/-]\d+)*)[)\".,:;!?“”%]*$")
@@ -137,6 +139,20 @@ def _visible_chars(page) -> int:
                if span["type"] != 3 and span.get("opacity", 1) > 0)
 
 
+def _text_stats(page, visible: bool) -> tuple[int, int]:
+    """(broj slova, broj redova teksta); redovi po osnovnoj liniji i smeru."""
+    chars, lines = 0, set()
+    for span in page.get_texttrace():
+        if visible and (span["type"] == 3 or span.get("opacity", 1) == 0):
+            continue
+        n = sum(1 for c in span["chars"] if not chr(c[0]).isspace())
+        if n:
+            chars += n
+            x, y = span["chars"][0][2]
+            lines.add((round(y / 4), tuple(round(v, 1) for v in span.get("dir", (1, 0)))))
+    return chars, len(lines)
+
+
 def _image_cover(page) -> float:
     import pymupdf
 
@@ -155,9 +171,10 @@ def page_needs_ocr(page, visible: bool = False) -> bool:
     visible=True: i strana koja ima samo nevidljiv tekst (već „pretraživ PDF“)."""
     if _image_cover(page) < MIN_IMAGE_COVER:
         return False
-    if visible:
-        return _visible_chars(page) < MIN_TEXT_CHARS
-    return len("".join(page.get_text("text").split())) < MIN_TEXT_CHARS
+    chars, lines = _text_stats(page, visible)
+    # Nekoliko redova teksta (žig „POVERLJIVO“, „Strana 1 od 2“, potpis skenera) ne znači
+    # da je sken već prepoznat
+    return chars < MIN_TEXT_CHARS or (chars < STAMP_CHARS and lines <= STAMP_LINES)
 
 
 def pages_needing_ocr(pdf_path, visible: bool = False) -> list[int]:

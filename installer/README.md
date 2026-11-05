@@ -42,13 +42,17 @@ Da li se posle instalacije poziva `"<exe>" --registruj-meni` određuje se automa
 | `--dnevnik <fajl>` | dopiši `OK <verzija> <fascikla>` ili `GREŠKA <poruka>` |
 
 Instalacija:
-- raspakuje u `<fascikla>.novo`, pa tek onda briše staru verziju (pokvaren paket ne kvari instalaciju);
+- raspakuje u `<fascikla>.novo`, pa staru verziju premešta u `<fascikla>.staro` i novu na njeno mesto;
+  ako neki fajl ne može da se pomeri (drži ga antivirus ili drugi program), sve se vraća i stara
+  verzija ostaje cela (pokvaren paket ili zaključan fajl ne kvare instalaciju);
+- fascikla iz registra bez `instalacija.json` (ostatak prekinute instalacije) prihvata se kao naša;
+- kad je nova fascikla drugačija od stare, pita i za aplikaciju koja radi iz stare fascikle;
 - ako aplikacija iz te fascikle radi, zatvara je (WM_CLOSE, pa posle 10 s na silu) — samo procese
   čiji je exe u toj fascikli;
 - briše samo fajlove koje je sama instalirala (`instalacija.json`); stara ručna instalacija
   (`Konverter fajlova.exe` + `_internal`) se prepoznaje i zamenjuje; u tuđu fasciklu koja nije prazna
   ne instalira;
-- Start meni prečica, prečica na radnoj površini (pri nadogradnji ostaje raniji izbor);
+- Start meni prečica, prečica na radnoj površini (pri nadogradnji samo ako je korisnik nije obrisao);
 - `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\<APP_ID>`: DisplayName, DisplayVersion,
   DisplayIcon, Publisher, InstallLocation, UninstallString, QuietUninstallString, InstallDate,
   EstimatedSize, NoModify, NoRepair;

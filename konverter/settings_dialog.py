@@ -22,7 +22,7 @@ from pathlib import Path
 
 import ui_common as ui
 from i18n import t
-from output_options import OutputOptions, PRESETS, render_name, validate_template
+from output_options import OutputOptions, PRESETS, fields_help, localize_template, render_name, validate_template
 from ui_common import C, FlatButton, Segmented, load_settings, px, save_settings
 
 _registered: list[tuple[str, object]] = []
@@ -67,17 +67,16 @@ def _check(parent, text, var):
 class OutputSection(tk.Frame):
     """Izlaz: šablon imena i šta kad fajl već postoji."""
 
-    SAMPLE = Path("Izveštaj.docx")  # i18n: ne
-
     def __init__(self, master, settings: dict):
         super().__init__(master, bg=C["card"])
         self.opts = OutputOptions.from_settings(settings)
+        self.sample = Path(t("Izveštaj") + ".docx")   # primer na jeziku interfejsa, kao i savet ispod
 
         _label(self, t("Ime izlaznog fajla"), bold=True).pack(fill="x")
         box = tk.Frame(self, bg=C["card"], highlightthickness=1, highlightbackground=C["border"],
                        highlightcolor=C["accent"])
         box.pack(fill="x", pady=(px(6), 0))
-        self.var = tk.StringVar(value=self.opts.name_template)
+        self.var = tk.StringVar(value=localize_template(self.opts.name_template))   # {name}… na engleskom
         self.entry = tk.Entry(box, textvariable=self.var, font=(ui.FONT, 11), relief="flat", bg=C["card"],
                               fg=C["text"], insertbackground=C["text"], width=36)
         self.entry.pack(fill="x", padx=px(10), pady=px(6))
@@ -86,14 +85,13 @@ class OutputSection(tk.Frame):
 
         chips = tk.Frame(self, bg=C["card"])
         chips.pack(fill="x", pady=(px(6), 0))
-        for p in PRESETS:
+        for p in map(localize_template, PRESETS):
             chip = tk.Label(chips, text=p, font=(ui.FONT, 9), bg=C["accent_soft"], fg=C["accent"],
                             padx=px(8), pady=px(2), cursor="hand2")
             chip.pack(side="left", padx=(0, px(6)))
             chip.bind("<Button-1>", lambda e, p=p: (self.var.set(p), self.entry.icursor("end")))
 
-        _label(self, t("{ime} ime originala · {format} PDF, Word… · {ext} ekstenzija originala · "
-                       "{datum} · {vreme} · {brojac} redni broj u seriji (npr. {brojac:03})"),
+        _label(self, fields_help(),
                muted=True, wraplength=px(400)).pack(fill="x", pady=(px(6), 0))
         self.preview = _label(self, "", size=9, wraplength=px(400))
         self.preview.pack(fill="x", pady=(px(4), 0))
@@ -115,8 +113,8 @@ class OutputSection(tk.Frame):
             self.preview.configure(text=err, fg=C["err"])
         else:
             o = OutputOptions(name_template=self.var.get())
-            self.preview.configure(text=t("Primer: {a} → {b}", a=self.SAMPLE.name,
-                                          b=render_name(self.SAMPLE, "pdf", o, n=7)), fg=C["ok"])
+            self.preview.configure(text=t("Primer: {a} → {b}", a=self.sample.name,
+                                          b=render_name(self.sample, "pdf", o, n=7)), fg=C["ok"])
 
     def _update_conflict_hint(self):
         hints = {
@@ -233,7 +231,25 @@ class SettingsDialog(tk.Toplevel):
                                (t("Posle konverzije"), AfterSection), *_registered):
             self.add_section(title, factory)
         self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Return>", self._on_return)
+        self.bind("<KP_Enter>", self._on_return)
+        self.bind("<Control-Tab>", lambda e: self._next_section(1))
+        self.bind("<Control-Next>", lambda e: self._next_section(1))
+        self.bind("<Control-Prior>", lambda e: self._next_section(-1))
         self.after_idle(lambda: self.winfo_exists() and _place(self, parent))
+
+    def _on_return(self, e):
+        """Enter čuva (kao klik na „Sačuvaj“), osim u višerednom polju."""
+        if e.widget.winfo_class() not in ("Text",):
+            self.save()
+        return "break"
+
+    def _next_section(self, step: int):
+        names = [n for n, _, _ in self.sections]
+        if names:
+            i = names.index(self.current) if self.current in names else 0
+            self.show(names[(i + step) % len(names)])
+        return "break"
 
     def add_section(self, title: str, frame_factory) -> tk.Widget:
         frame = frame_factory(self.content, self.settings)

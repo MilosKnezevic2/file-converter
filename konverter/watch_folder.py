@@ -330,7 +330,11 @@ class State:
         for k in [k for k, e in self.files.items() if e.get("vreme", 0) < old and not os.path.exists(k.split("|", 1)[1])]:
             del self.files[k]
         if len(self.files) > MAX_ENTRIES:
-            for k in sorted(self.files, key=lambda k: self.files[k].get("vreme", 0))[:len(self.files) - MAX_ENTRIES]:
+            # Oznake „pocetno“ (fajlovi koji su bili tu pre pravila) se ne izbacuju dok fajl postoji:
+            # bez njih bi se stari fajlovi obradili kao novi (i premestili ili obrisali)
+            extra = [k for k in self.files if self.files[k].get("vrsta") != "pocetno"]
+            extra.sort(key=lambda k: self.files[k].get("vreme", 0))
+            for k in extra[:max(0, len(self.files) - MAX_ENTRIES)]:
                 del self.files[k]
 
     def save(self):
@@ -368,10 +372,11 @@ class State:
             e = self.entry(rule.id, path)
         if e is None or e["vrsta"] == "u_redu":
             return False
-        if e["vrsta"] == "pocetno":
+        if e.get("velicina") is None:
             return True
-        same = st is not None and e.get("velicina") == st.st_size and e.get("izmena") == st.st_mtime
-        return same or rule.posle == AFTER_KEEP and e["vrsta"] == "obradjen"
+        # Nova verzija fajla pod istim imenom (skener koji uvek piše scan.pdf, ponovo sačuvan
+        # dokument) obrađuje se ponovo
+        return st is not None and e.get("velicina") == st.st_size and e.get("izmena") == st.st_mtime
 
 
 # ---------------------------------------------------------------- praćenje
@@ -472,9 +477,12 @@ class Watcher:
 
     # --- kraj posla (zove app)
 
-    def finished(self, path, result=None, ok: bool = True, target: str | None = None) -> str | None:
+    def finished(self, path, result=None, ok: bool = True, target: str | None = None,
+                 kind: str | None = None) -> str | None:
         """Posao iz praćenja je gotov. Vraća šta je urađeno sa originalom: premesten|obrisan|None.
-        target razlikuje dva pravila nad istim fajlom. Za fajlove koji nisu iz praćenja ne radi ništa."""
+        target razlikuje dva pravila nad istim fajlom. kind: zapis umesto obradjen/greska
+        (npr. „otkazan“, „preskocen“; original se tada ne dira, a ista verzija fajla se ne
+        vraća u red). Za fajlove koji nisu iz praćenja ne radi ništa."""
         k = _key(path)
         with self.lock:
             found = [jk for jk, (r, _) in self.jobs.items()
@@ -482,7 +490,7 @@ class Watcher:
             if not found:
                 return None
             rule, orig = self.jobs.pop(found[0])
-        self.state.mark(rule.id, orig, "obradjen" if ok else "greska")
+        self.state.mark(rule.id, orig, kind or ("obradjen" if ok else "greska"))
         if result:
             results = result if isinstance(result, (list, tuple)) else [result]
             for r in results:

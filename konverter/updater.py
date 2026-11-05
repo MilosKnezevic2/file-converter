@@ -409,6 +409,15 @@ def install(path: Path, sha256: str | None = None, quit_app=None, runner=None):
     return proc
 
 
+def mark_install_result_seen():
+    """Posle prikaza ishoda: red bez OK/GREŠKA, pa last_install_result vraća None."""
+    try:
+        with open(install_log(), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + " aplikacija PRIKAZANO\n")
+    except OSError:
+        pass
+
+
 def last_install_result() -> tuple[str, str] | None:
     """Poslednji red dnevnika setup-a: ('OK'|'GREŠKA', ostatak) ili None."""
     try:
