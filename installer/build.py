@@ -32,9 +32,24 @@ import version  # noqa: E402
 
 SKIP_DIRS = {"tests", "integration", "__pycache__", "build", "dist", "_out"}
 DATA_EXT = {".ico", ".png", ".gif", ".json"}
-COLLECT = ["--collect-all", "tkinterdnd2", "--collect-data", "pptx", "--collect-data", "pdfminer",
-           "--collect-all", "pymupdf", "--collect-all", "pypdfium2", "--collect-all", "pypdfium2_raw"]
+# pptx, pypdfium2, openpyxl i tkinterdnd2 (samo win-arm64) imaju hook-ove u pyinstaller-hooks-contrib;
+# --collect-all za pymupdf bi vukao i mupdf-devel (.lib + zaglavlja, ~6 MB)
+COLLECT = ["--hidden-import", "pymupdf", "--collect-submodules", "pymupdf", "--collect-binaries", "pymupdf",
+           "--hidden-import", "tkinterdnd2", "--hidden-import", "PIL.ImageTk", "--hidden-import", "win32crypt",
+           "--collect-submodules", "fontTools.subset", "--collect-submodules", "fontTools.ttLib.tables"]
 OPTIONAL_COLLECT = ["winrt", "pillow_heif"]   # uvoze se lenjo (OCR, HEIC); samo ako su instalirani
+OPTIONAL_IMPORTS = ["_pillow_heif", "pystray._win32"]   # isto; pystray (ikonica za --pozadina) nije obavezan
+# Pythonwin/MFC, delovi lxml-a i stdlib-a koje niko ne koristi; pdfplumber/pdfminer/cryptography više
+# ne koristi nijedna konverzija (PDF → Excel je PyMuPDF). ssl ostaje (updater, https).
+EXCLUDE = ["win32ui", "pywin", "win32uiole", "dde", "win32trace",
+           "lxml.objectify", "lxml.html", "lxml.isoschematron", "lxml.cssselect",
+           "tkinter.test", "unittest", "pydoc", "doctest", "lib2to3", "xmlrpc", "pdb",
+           "pdfplumber", "pdfminer", "cryptography", "charset_normalizer"]
+# Tcl vremenske zone i poruke, Tk slike i demo-i, Tcl kodne strane koje aplikacija ne koristi
+PRUNE = ["_tcl_data/tzdata", "_tcl_data/msgs", "_tk_data/images", "_tk_data/demos", "pymupdf/mupdf-devel"]
+KEEP_ENC = {"utf-8.enc", "ascii.enc", "unicode.enc", "iso8859-1.enc", "iso8859-2.enc", "iso8859-5.enc",
+            "cp1250.enc", "cp1251.enc", "cp1252.enc", "cp437.enc", "cp850.enc", "cp852.enc", "cp855.enc",
+            "cp866.enc"}
 UNINSTALL_EXE = "Deinstaliraj.exe"
 
 
@@ -61,15 +76,42 @@ def menu_supported(src: Path = SRC) -> bool:
     return "registruj-meni" in app or "import cli" in app or "from cli " in app
 
 
+def _installed(find, name: str) -> bool:
+    try:
+        return bool(find(name))
+    except (ImportError, ValueError):
+        return False
+
+
 def collect_args(find=importlib.util.find_spec) -> list[str]:
     args = list(COLLECT)
     for pkg in OPTIONAL_COLLECT:
-        try:
-            if find(pkg):
-                args += ["--collect-all", pkg]
-        except (ImportError, ValueError):
-            pass
+        if _installed(find, pkg):
+            args += ["--collect-all", pkg]
+    for mod in OPTIONAL_IMPORTS:
+        if _installed(find, mod.split(".")[0]):
+            args += ["--hidden-import", mod]
     return args
+
+
+def exclude_args() -> list[str]:
+    return [a for m in EXCLUDE for a in ("--exclude-module", m)]
+
+
+def prune(app_dir: Path) -> int:
+    """Briše delove Tcl/Tk-a i PyMuPDF-a koje aplikacija ne koristi. Vraća uštedu u bajtovima."""
+    internal = app_dir / "_internal"
+    before = dir_size(internal)
+    for rel in PRUNE:
+        shutil.rmtree(internal / rel, ignore_errors=True)
+    for f in (internal / "_tcl_data" / "encoding").glob("*.enc"):
+        if f.name not in KEEP_ENC:
+            f.unlink()
+    return before - dir_size(internal)
+
+
+def dir_size(path: Path) -> int:
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
 
 
 def version_file(path: Path, filename: str, description: str):
@@ -106,9 +148,11 @@ def build_app(clean: bool) -> Path:
         args += ["--add-data", f"{p};{dest}"]
     for m in scan_modules():
         args += ["--hidden-import", m]
-    args += collect_args()
+    args += collect_args() + exclude_args()
     pyinstaller(*args, str(SRC / "app.pyw"), clean=clean)
-    return WORK / "dist" / version.APP_NAME
+    app_dir = WORK / "dist" / version.APP_NAME
+    print(f"  očišćeno {prune(app_dir) / 1e6:.1f} MB", flush=True)
+    return app_dir
 
 
 def build_uninstaller(clean: bool) -> Path:
@@ -116,7 +160,7 @@ def build_uninstaller(clean: bool) -> Path:
                 "--paths", str(SRC), "--paths", str(INST), "--add-data", f"{ICON};.",
                 "--version-file", str(version_file(WORK / "ver_un.txt", UNINSTALL_EXE,
                                                    f"{version.APP_NAME} — deinstalacija")),
-                str(INST / "deinstalacija_main.py"), clean=clean)
+                *exclude_args(), str(INST / "deinstalacija_main.py"), clean=clean)
     return WORK / "dist" / UNINSTALL_EXE
 
 
@@ -143,7 +187,7 @@ def build_setup(payload: Path, clean: bool) -> Path:
                 "--paths", str(SRC), "--paths", str(INST), "--add-data", f"{payload};.", "--add-data", f"{ICON};.",
                 "--version-file", str(version_file(WORK / "ver_setup.txt", f"{name}.exe",
                                                    f"{version.APP_NAME} — instalacija")),
-                str(INST / "setup_main.py"), clean=clean)
+                *exclude_args(), str(INST / "setup_main.py"), clean=clean)
     return WORK / "dist" / f"{name}.exe"
 
 
@@ -164,6 +208,9 @@ def main(argv=None) -> int:
     print("2/3 deinstalacija", flush=True)
     uninstaller = build_uninstaller(a.clean)
     payload = make_payload(app_dir, uninstaller, menu)
+    files = sum(1 for p in app_dir.rglob("*") if p.is_file())
+    print(f"  aplikacija: {dir_size(app_dir) / 1e6:.1f} MB, {files} fajlova; paket.zip {payload.stat().st_size / 1e6:.1f} MB",
+          flush=True)
     print("3/3 setup", flush=True)
     setup = build_setup(payload, a.clean)
     DIST.mkdir(exist_ok=True)

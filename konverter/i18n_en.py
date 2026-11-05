@@ -772,4 +772,59 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "Obrađeno": "Processed",
     "Pauziraj praćenje": "Pause watching",
     "Izađi": "Quit",
+
+    # ------------------------------------------------------------ installer\ (setup.exe, Deinstaliraj.exe)
+    "Instalacija — {name}": "Setup — {name}",
+    "Verzija {v}": "Version {v}",
+    "Ova verzija je već instalirana. Instaliraću je ponovo; podešavanja i istorija ostaju.":
+        "This version is already installed. I'll install it again; settings and history are kept.",
+    "Na računaru je verzija {old}. Zameniću je verzijom {new}; podešavanja i istorija ostaju.":
+        "Version {old} is installed. I'll replace it with version {new}; settings and history are kept.",
+    "Pretvara PDF u Word, PowerPoint i Excel i nazad — sve lokalno, na tvom računaru.":
+        "Converts PDF to Word, PowerPoint and Excel and back — all locally, on your computer.",
+    "Fascikla:": "Folder:",
+    "Napravi prečicu na radnoj površini": "Create a desktop shortcut",
+    "Instalira se samo za tvoj nalog i ne traži administratorska prava.":
+        "Installs for your account only and doesn't need administrator rights.",
+    "Instaliraj": "Install",
+    "Pokreni": "Launch",
+    "Gde da instaliram?": "Where should I install it?",
+    "Konverter je otvoren": "The converter is open",
+    "Konverter fajlova je sada otvoren. Zatvoriću ga da bih ga zamenio novom verzijom. Nastavi?":
+        "File Converter is open right now. I'll close it to replace it with the new version. Continue?",
+    "Instaliram…": "Installing…",
+    "Gotovo!": "Done!",
+    "{name} {v} je instaliran. Naći ćeš ga u Start meniju.": "{name} {v} is installed. You'll find it in the Start menu.",
+    "Prečica je i na radnoj površini.": "There is also a shortcut on the desktop.",
+    "Instalacija nije uspela": "Setup failed",
+    "Uklanjanje — {name}": "Uninstall — {name}",
+    "Ukloni {name}": "Remove {name}",
+    "Ukloniću program, prečice i stavku iz menija desnog klika. Fajlovi koje si konvertovao ostaju.":
+        "I'll remove the program, its shortcuts and the right-click menu item. Files you converted are kept.",
+    "Obriši i podešavanja i istoriju": "Also delete settings and history",
+    "Uklonjeno": "Removed",
+    "{name} je uklonjen sa računara.": "{name} has been removed from this computer.",
+    "Uklanjanje nije uspelo": "Uninstall failed",
+    "Konverter fajlova je sada otvoren. Zatvoriću ga. Nastavi?": "File Converter is open right now. I'll close it. Continue?",
+    "Uklanjam…": "Removing…",
+    "Uklanjanje": "Uninstall",
+    "U fascikli „{d}“ nema instalacije Konvertera.": "There is no File Converter installation in “{d}”.",
+    "Aplikacija nije završila „{arg}“ na vreme.": "The app didn't finish “{arg}” in time.",
+    "Ne mogu da obrišem {n} fajl(ova), npr. „{f}“. Zatvori aplikaciju i pokušaj ponovo.":
+        "Can't delete {n} file(s), e.g. “{f}”. Close the app and try again.",
+    "Instalacioni paket je prazan.": "The setup package is empty.",
+    "Fascikla „{d}“ nije prazna i u njoj nije Konverter. Izaberi drugu.":
+        "The folder “{d}” isn't empty and doesn't contain the converter. Choose another one.",
+    "Instalacija je otkazana.": "Setup was cancelled.",
+    "Raspakujem fajlove…": "Unpacking files…",
+    "Zamenjujem fajlove…": "Replacing files…",
+    "Pravim prečice…": "Creating shortcuts…",
+    "PDF ⇄ Word · PowerPoint · Excel": "PDF ⇄ Word · PowerPoint · Excel",
+    "Dodajem stavku u meni desnog klika…": "Adding the right-click menu item…",
+    "Gotovo.": "Done.",
+    "Zatvaram Konverter…": "Closing the converter…",
+    "Uklanjam stavku iz menija desnog klika…": "Removing the right-click menu item…",
+    "Brišem prečice…": "Deleting shortcuts…",
+    "Brišem fajlove…": "Deleting files…",
+    "Brišem podešavanja…": "Deleting settings…",
 }

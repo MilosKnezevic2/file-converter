@@ -138,13 +138,22 @@ def test_build_helpers():
     data = build.scan_data()
     assert any(p.name == "ikona.ico" and dest == "." for p, dest in data), data
     assert not any("tests" in p.parts for p, _ in data)
-    args = build.collect_args(find=lambda name: name == "winrt")
-    for pair in (("--collect-all", "tkinterdnd2"), ("--collect-data", "pptx"), ("--collect-data", "pdfminer"),
-                 ("--collect-all", "pymupdf"), ("--collect-all", "pypdfium2"), ("--collect-all", "pypdfium2_raw"),
-                 ("--collect-all", "winrt")):
-        i = args.index(pair[1])
-        assert args[i - 1] == pair[0], pair
-    assert "pillow_heif" not in args
+    args = build.collect_args(find=lambda name: name in ("winrt", "pystray"))
+    for pair in (("--hidden-import", "tkinterdnd2"), ("--collect-binaries", "pymupdf"),
+                 ("--hidden-import", "win32crypt"), ("--collect-submodules", "fontTools.subset"),
+                 ("--collect-all", "winrt"), ("--hidden-import", "pystray._win32")):
+        assert pair in set(zip(args, args[1:])), pair
+    assert "pillow_heif" not in args and "_pillow_heif" not in args and "pdfminer" not in args
+    ex = build.exclude_args()
+    assert ex[ex.index("pdfplumber") - 1] == "--exclude-module" and "ssl" not in ex
+    fake = TMP / "prune" / "_internal"
+    for rel in ("_tcl_data/tzdata/Europe/Belgrade", "_tcl_data/encoding/cp1250.enc", "_tcl_data/encoding/big5.enc",
+                "pymupdf/mupdf-devel/include/x.h", "pymupdf/mupdf.dll"):
+        (fake / rel).parent.mkdir(parents=True, exist_ok=True)
+        (fake / rel).write_bytes(b"x" * 10)
+    assert build.prune(fake.parent) == 30
+    left = sorted(p.relative_to(fake).as_posix() for p in fake.rglob("*") if p.is_file())
+    assert left == ["_tcl_data/encoding/cp1250.enc", "pymupdf/mupdf.dll"], left
     assert isinstance(build.menu_supported(), bool)
     vf = build.version_file(TMP / "ver.txt", "x.exe", "opis")
     assert version.__version__ in vf.read_text(encoding="utf-8")
@@ -323,6 +332,13 @@ def test_real_setup():
         out.unlink()
     print("  instalirana aplikacija konvertuje (samotest xlsx, pptx): OK")
 
+    if OFFICE:
+        office_selftest(target, pdf, env)
+    else:
+        print("  Office kroz instaliranu aplikaciju: PRESKOČENO (pokreni sa --office ili KF_WORD=1)")
+    startup_time(target, env)
+    assert not ins.processes_in(target), "ostao je proces instalirane aplikacije"
+
     # deinstalacija pravim Deinstaliraj.exe: kopira se u %TEMP% i nastavlja odatle
     (TMP / "podesavanja").mkdir(exist_ok=True)
     (TMP / "podesavanja" / "istorija.json").write_text("[]", encoding="utf-8")
@@ -338,6 +354,92 @@ def test_real_setup():
     assert not (TMP / "podesavanja").exists()
     assert wait_until(lambda: not (set(temp.glob("Deinstaliraj-*.exe")) - before), 30), "kopija deinstalera ostala"
     print("  pravi Deinstaliraj.exe --tiho: OK (sve očišćeno, i privremena kopija)")
+
+
+def selftest(target: Path, env: dict, name: str, tgt: str, files: list[Path], timeout=600) -> str:
+    slog = TMP / f"samotest_{name}.txt"
+    subprocess.run([str(target / EXE), "--samotest", str(slog), tgt, *map(str, files)], env=env, timeout=timeout)
+    text = slog.read_text(encoding="utf-8") if slog.exists() else "(nema dnevnika)"
+    lines = [ln for ln in text.splitlines() if " -> " in ln]
+    assert len(lines) == len(files) and all("-> done" in ln for ln in lines), text
+    return text
+
+
+def office_selftest(target: Path, pdf: Path, env: dict):
+    """PDF → Word (Word), pa Word/PowerPoint/Excel → PDF, sve iz instaliranog exe-a."""
+    started = time.time()
+    selftest(target, env, "docx", "docx", [pdf])
+    docx = pdf.with_suffix(".docx")
+    assert docx.exists() and docx.stat().st_size > 1000
+    off = TMP / "office"
+    off.mkdir()
+    shutil.move(docx, off / "pismo.docx")
+    for tgt, name in (("pptx", "prezentacija.pptx"), ("xlsx", "tabela.xlsx")):
+        selftest(target, env, f"izvor_{tgt}", tgt, [pdf])
+        shutil.move(pdf.with_suffix("." + tgt), off / name)
+    sources = sorted(off.iterdir())
+    selftest(target, env, "office_pdf", "docx", sources)
+    import pymupdf
+
+    for src in sources:
+        out = src.with_suffix(".pdf")
+        assert out.exists(), out
+        with pymupdf.open(str(out)) as doc:
+            text = "".join(p.get_text() for p in doc)
+        assert "Jabuke" in text, (out.name, text[:200])
+    print(f"  instalirana aplikacija i Office (PDF → Word, Word/PowerPoint/Excel → PDF): OK "
+          f"({time.time() - started:.0f} s)")
+
+
+def _visible_window(pid: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    user32, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        p = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value == pid and user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return bool(found)
+
+
+def _other_instance_running() -> bool:
+    import ctypes
+
+    h = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, f"Local\\{version.APP_ID}-jedna-instanca")
+    if h:
+        ctypes.windll.kernel32.CloseHandle(h)
+    return bool(h)
+
+
+def startup_time(target: Path, env: dict, runs: int = 4):
+    """Vreme od pokretanja exe-a do vidljivog prozora (prvo merenje je hladno)."""
+    if _other_instance_running():
+        print("  vreme pokretanja: PRESKOČENO (već radi jedan Konverter, novi bi mu samo prosledio poziv)")
+        return
+    times = []
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        proc = subprocess.Popen([str(target / EXE)], env=env)
+        ok = wait_until(lambda: _visible_window(proc.pid) or proc.poll() is not None, 60, 0.02)
+        took = time.perf_counter() - t0
+        assert ok and proc.poll() is None, "prozor se nije pojavio"
+        times.append(took)
+        ins.close_running(target, wait=15)
+        proc.wait(20)
+        assert wait_until(lambda: not ins.processes_in(target), 15), "ostao pomoćni proces"
+    warm = sorted(times[1:])
+    print(f"  vreme pokretanja do prozora: prvo {times[0]:.2f} s, zatim {warm[len(warm) // 2]:.2f} s "
+          f"(raspon {warm[0]:.2f}–{warm[-1]:.2f} s)")
+
+
+OFFICE = "--office" in sys.argv or os.environ.get("KF_WORD") == "1"
 
 
 def main():

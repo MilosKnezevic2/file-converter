@@ -70,7 +70,7 @@ def convert(src, dst, progress=None, slide_size="auto"):
         builder = _PageBuilder(doc, page, slide, scale, off_x, off_y, fonts)
         builder.build()
         report.update(builder.stats)
-        notes += [_t("Strana {n}: {razlog}", n=i + 1, razlog=_t(n)) for n in builder.notes]
+        notes += [f"Strana {i + 1}: {n}" for n in builder.notes]  # i18n: ne (samo dnevnik)
         if progress:
             progress(i + 1, len(doc))
     prs.save(str(dst))

@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent / "konverter"
+EXTRA = [Path(__file__).resolve().parent.parent / "installer"]  # setup.exe i Deinstaliraj.exe koriste isti katalog
 SKIP_DIRS = {"tests", "integration", "__pycache__", "build", "dist"}
 SKIP_FILES = {"i18n_en.py"}
 
@@ -302,12 +303,15 @@ def source_files(root: Path) -> list[Path]:
     return out
 
 
-def check(root: Path = ROOT) -> dict:
-    """Vraća rečnik sa nalazima (koristi ga i test)."""
+def check(root: Path = ROOT, extra: list[Path] | None = None) -> dict:
+    """Vraća rečnik sa nalazima (koristi ga i test). Uz podrazumevani koren skenira se i fascikla installer."""
     catalog = load_catalog(root)
+    if extra is None:
+        extra = [d for d in EXTRA if d.is_dir()] if root == ROOT else []
+    files = [(p, str(p.relative_to(root))) for p in source_files(root)]
+    files += [(p, str(p.relative_to(d.parent))) for d in extra for p in source_files(d)]
     keys, dynamic, untranslated, errors = [], [], [], []
-    for path in source_files(root):
-        rel = str(path.relative_to(root))
+    for path, rel in files:
         src = path.read_text(encoding="utf-8")
         try:
             tree = ast.parse(src, filename=rel)

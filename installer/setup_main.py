@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instalacija as ins  # noqa: E402
+import i18n  # noqa: E402
 from i18n import t  # noqa: E402
 
 
@@ -80,7 +81,7 @@ def silent(a) -> int:
     try:
         info = ins.install(payload_path(a), options_from(a))
     except Exception as e:
-        write_log(a.dnevnik, f"GREŠKA {e}")
+        write_log(a.dnevnik, f"GREŠKA {e}")  # i18n: ne (dnevnik)
         return 1
     folder = ins.default_target(options_from(a))
     write_log(a.dnevnik, f"OK {info.version} {folder}")
@@ -176,15 +177,16 @@ class SetupWindow:
     def failed(self, msg):
         from tkinter import messagebox
 
-        write_log(self.a.dnevnik, f"GREŠKA {msg}")
+        write_log(self.a.dnevnik, f"GREŠKA {msg}")  # i18n: ne (dnevnik)
         messagebox.showerror(t("Instalacija nije uspela"), msg)
         self.welcome()
 
 
 def main(argv=None) -> int:
     a = parse_args(sys.argv[1:] if argv is None else argv)
+    i18n.init()  # jezik iz podešavanja aplikacije (ako je već instalirana) ili iz Windows-a
     if not payload_path(a).exists():
-        write_log(a.dnevnik, "GREŠKA nema paket.zip")
+        write_log(a.dnevnik, "GREŠKA nema paket.zip")  # i18n: ne (dnevnik)
         return 2
     if a.tiho:
         return silent(a)

@@ -1,6 +1,6 @@
+# Python 3.13 za Windows ARM64; svaki paket ima win_arm64 wheel ili je čist Python.
+# Office konverzije traže instaliran Microsoft Word, Excel i PowerPoint.
 pywin32
-# Više ga ne koristi nijedna konverzija (PDF → Excel je sada PyMuPDF); ostaje dok installer\build.py pakuje pdfminer
-pdfplumber
 python-pptx
 openpyxl
 pypdfium2
@@ -20,3 +20,7 @@ winrt-Windows.Foundation
 winrt-Windows.Foundation.Collections
 # 0.5.0 jer novije verzije ne rade sa Pythonom za Windows ARM64
 tkinterdnd2==0.5.0
+# Opciono: ikonica u system tray-u za --pozadina (bez njega se prozor samo minimizuje)
+# pystray
+# Samo za build instalera (installer\build.py)
+# pyinstaller

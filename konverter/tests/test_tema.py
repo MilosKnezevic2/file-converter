@@ -83,10 +83,11 @@ def test_system_theme():
         assert theme.current_system_theme(TEST_KEY, "NemaTeVrednosti") == theme.SVETLA
         assert theme.current_system_theme(TEST_KEY + r"\nema") == theme.SVETLA
     finally:
-        try:
-            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, TEST_KEY)
-        except OSError:
-            pass
+        for key in (TEST_KEY, TEST_KEY.rsplit("\\", 1)[0]):  # i roditelj, ako je ostao prazan
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+            except OSError:
+                pass
     print(f"  sistemska tema sada: {theme.current_system_theme()}")
 
 

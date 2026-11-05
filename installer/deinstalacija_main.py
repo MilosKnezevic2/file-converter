@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instalacija as ins  # noqa: E402
+import i18n  # noqa: E402
 from i18n import t  # noqa: E402
 
 FROZEN = getattr(sys, "frozen", False)
@@ -65,7 +66,7 @@ def silent(a, folder: Path) -> int:
         write_log(a.dnevnik, f"OK {folder}")
         return 0
     except Exception as e:
-        write_log(a.dnevnik, f"GREŠKA {e}")
+        write_log(a.dnevnik, f"GREŠKA {e}")  # i18n: ne (dnevnik)
         return 1
     finally:
         finish(a)
@@ -91,7 +92,7 @@ def gui(a, folder: Path, info: ins.Info):
         w.button(t("Zatvori"), w.root.destroy, primary=True)
 
     def failed(msg):
-        write_log(a.dnevnik, f"GREŠKA {msg}")
+        write_log(a.dnevnik, f"GREŠKA {msg}")  # i18n: ne (dnevnik)
         messagebox.showerror(t("Uklanjanje nije uspelo"), msg)
         w.root.destroy()
 
@@ -111,12 +112,13 @@ def gui(a, folder: Path, info: ins.Info):
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     a = parse_args(argv)
+    i18n.init()  # pre brisanja podešavanja: jezik koji je korisnik izabrao u aplikaciji
     if FROZEN and not a.iz_kopije and not a.putanja:
         relaunch_from_temp(Path(sys.executable).resolve().parent, argv)
         return 0
     folder = a.iz_kopije or a.putanja
     if folder is None:
-        write_log(a.dnevnik, "GREŠKA nije data fascikla (--putanja)")
+        write_log(a.dnevnik, "GREŠKA nije data fascikla (--putanja)")  # i18n: ne (dnevnik)
         return 2
     info = ins.Info.load(folder)
     if a.tiho:

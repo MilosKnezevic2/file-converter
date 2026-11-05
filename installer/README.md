@@ -17,8 +17,11 @@ Radi u `%TEMP%\kf_build` (kratka putanja), a rezultat je
 Koraci:
 1. aplikacija: PyInstaller onedir, `--windowed`, ikona, `--paths konverter`, `--hidden-import` za
    **svaki** modul/paket iz `konverter\` (skenira se automatski, osim `tests`, `integration`),
-   ikone/slike/JSON iz `konverter\` kao podaci, `--collect-*` za tkinterdnd2, pptx, pdfminer, pymupdf,
-   pypdfium2, pypdfium2_raw (i winrt, pillow_heif ako su instalirani);
+   ikone/slike/JSON iz `konverter\` kao podaci; pymupdf bez `mupdf-devel`, fontTools.subset, win32crypt,
+   PIL.ImageTk, tkinterdnd2 (hook samo za win-arm64), winrt i pillow_heif ako su instalirani, pystray ako
+   je instaliran; isključeni su Pythonwin, nekorišćeni delovi lxml-a/stdlib-a i pdfplumber/pdfminer/
+   cryptography (`EXCLUDE`); posle build-a se brišu Tcl vremenske zone, poruke i suvišne kodne strane
+   (`PRUNE`) — vidi `konverter\integration\15-brzina.md`, odeljak 5;
 2. `Deinstaliraj.exe` (onefile, mali);
 3. `paket.zip` = `paket.json` (naziv, APP_ID, verzija, ime exe-a, da li aplikacija zna `--registruj-meni`)
    + `app/` (onedir fascikla + `Deinstaliraj.exe`);
