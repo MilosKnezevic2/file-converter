@@ -1,0 +1,214 @@
+"""Integracija pozadine (korak 1): App u skrivenom Tk prozoru, batch_runner i converter.convert
+sa lozinkom, stranama, slikama, izborom tabela, sukobom imena, istorijom i prosleđenim fajlovima.
+
+Bez Office-a (samo Python konverzije); dijalozi se zamenjuju funkcijama koje odgovaraju same.
+Pokretanje: py -I -X utf8 konverter\\tests\\test_integracija.py   → na kraju „OK“.
+Probni fajlovi, podešavanja i istorija su u %TEMP%\\kf_integracija i brišu se.
+"""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+TMP = Path(os.environ.get("TEMP", ".")) / "kf_integracija"
+os.environ["KONVERTER_ISTORIJA"] = str(TMP / "istorija.jsonl")   # pre uvoza history
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+
+import ui_common  # noqa: E402
+
+ui_common.SETTINGS_FILE = TMP / "podesavanja.json"
+
+
+def make_pdf(path: Path, pages: int = 3, password: str | None = None):
+    import pymupdf
+
+    doc = pymupdf.open()
+    for n in range(pages):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"Strana {n + 1}", fontname="helv", fontsize=14)
+        rows = [("Artikal", "Kom", "Cena"), ("Olovka", "12", "1.234,50"), ("Sveska", "3", "250,00"),
+                ("Gumica", "7", "45,90")]
+        for r, row in enumerate(rows):
+            for c, val in enumerate(row):
+                rect = pymupdf.Rect(72 + c * 120, 120 + r * 22, 72 + (c + 1) * 120, 120 + (r + 1) * 22)
+                page.draw_rect(rect, color=(0, 0, 0), width=0.7)
+                page.insert_text((rect.x0 + 4, rect.y1 - 6), val, fontname="helv", fontsize=10)
+    if password:
+        doc.save(str(path), encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw=password, owner_pw="vlasnik")
+    else:
+        doc.save(str(path))
+    doc.close()
+
+
+def make_png(path: Path, color):
+    from PIL import Image
+
+    Image.new("RGB", (400, 300), color).save(path)
+
+
+def load_app():
+    loader = importlib.machinery.SourceFileLoader("app_integracija", str(SRC / "app.pyw"))
+    spec = importlib.util.spec_from_loader("app_integracija", loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["app_integracija"] = mod
+    loader.exec_module(mod)
+    mod.TkinterDnD = None
+    return mod
+
+
+def wait(root, app, timeout: float = 120):
+    """Pumpa Tk događaje dok se serija ne završi (worker postaje None u _finished)."""
+    end = time.monotonic() + timeout
+    while app.worker is not None:
+        assert time.monotonic() < end, "serija nije završena na vreme"
+        root.update()
+        time.sleep(0.02)
+    root.update()
+
+
+def item(app, name):
+    return next(i for i in app.items if i.path.name == name)
+
+
+def main():
+    shutil.rmtree(TMP, ignore_errors=True)
+    (TMP / "in").mkdir(parents=True)
+    ui_common.save_settings({"pdf_target": "xlsx", "jezik": "sr", "neki_tudji_kljuc": 7})
+    import i18n
+
+    i18n.set_language("sr")
+    import tkinter as tk
+
+    import batch_runner
+    import cli
+    import history
+    import password_dialog
+    import settings_dialog
+    import single_instance
+    import table_picker
+
+    app_mod = load_app()
+    root = tk.Tk()
+    root.withdraw()
+    ui_common.setup_display(root)
+    app = app_mod.App(root)
+    try:
+        src = TMP / "in"
+        make_pdf(src / "a.pdf")
+        make_pdf(src / "z.pdf", password="Tajna123")
+        make_png(src / "s1.png", "red")
+        make_png(src / "s2.png", "blue")
+        (src / "los.pdf").write_bytes(b"ovo nije pdf")
+
+        # 1) PDF → Excel, šifrovan PDF (pogrešna pa tačna lozinka), dve slike spojene u jedan PDF, pokvaren PDF
+        answers = [("pogresna", False), ("Tajna123", True)]
+        asked = []
+
+        def fake_password(parent, filename, error=None, apply_all=False):
+            asked.append((filename, error))
+            return answers.pop(0)
+
+        password_dialog.ask_password = fake_password
+        app._add_paths([str(src / n) for n in ("a.pdf", "z.pdf", "s1.png", "s2.png", "los.pdf")])
+        assert [i.target for i in app.items] == ["xlsx", "xlsx", "pdf", "pdf", "xlsx"], [i.target for i in app.items]
+        app._start_or_cancel()
+        wait(root, app)
+        st = {i.path.name: i.status for i in app.items}
+        assert st == {"a.pdf": "done", "z.pdf": "done", "s1.png": "done", "s2.png": "done", "los.pdf": "error"}, st
+        assert len(asked) == 2 and asked[0] == ("z.pdf", None) and "nije tačna" in asked[1][1], asked
+        assert item(app, "s1.png").result == item(app, "s2.png").result
+        assert "spojeno 2 slik" in item(app, "s1.png").result.name, item(app, "s1.png").result
+        assert item(app, "z.pdf").result.name == "z.xlsx"
+        assert item(app, "los.pdf").trace, "greška treba da ima traceback"
+        recs = history.load()
+        assert sorted(r["status"] for r in recs) == ["done"] * 4 + ["error"], [r["status"] for r in recs]
+        print("  lozinka, slike, greška, istorija: OK")
+
+        # 2) Strane + šablon imena + „Pitaj“ kad izlaz postoji (Preskoči, pa Prepiši za sve)
+        s = ui_common.load_settings()
+        assert s["neki_tudji_kljuc"] == 7 and s["jezik"] == "sr", s
+        ui_common.save_settings({**s, "izlaz_sablon": "{ime}_{format}", "izlaz_sukob": "pitaj"})
+        app._clear()
+        app._add_paths([str(src / "a.pdf")], pages="2")
+        app._start_or_cancel()
+        wait(root, app)
+        out = item(app, "a.pdf").result
+        assert out.name == "a_Excel.xlsx", out
+        from openpyxl import load_workbook
+
+        assert len(load_workbook(out).sheetnames) == 1, load_workbook(out).sheetnames
+        conflicts = []
+        settings_dialog.ask_conflict = lambda parent, path, apply_all=False: (conflicts.append(path) or ("preskoci", False))
+        item(app, "a.pdf").status = "waiting"
+        app._start_or_cancel()
+        wait(root, app)
+        assert item(app, "a.pdf").status == "skipped" and conflicts, (item(app, "a.pdf"), conflicts)
+        assert "a_Excel.xlsx" in app.tree.item(item(app, "a.pdf").iid)["values"][2]
+        settings_dialog.ask_conflict = lambda parent, path, apply_all=False: ("prepisi", True)
+        app._start_or_cancel()
+        wait(root, app)
+        assert item(app, "a.pdf").status == "done" and item(app, "a.pdf").result == out
+        assert not list(src.glob("~kf*")), "radni fajl pri prepisivanju je ostao"
+        print("  strane, šablon imena, sukob (preskoči/prepiši): OK")
+
+        # 3) Izbor tabela (excel_mode = pick) i pogrešan opseg strana
+        s = ui_common.load_settings()
+        ui_common.save_settings({**s, "izlaz_sablon": "{ime}", "izlaz_sukob": "broj", "excel_mode": "pick"})
+        picked = []
+
+        def fake_pick(parent, tables, title="", one_sheet=False):
+            picked.append(len(tables))
+            return [tables[0]["index"]], True
+
+        table_picker.pick_tables = fake_pick
+        app._clear()
+        app._add_paths([str(src / "a.pdf")])
+        app._add_paths([str(src / "z.pdf")], pages="5-3")
+        app._start_or_cancel()
+        wait(root, app)
+        assert picked and picked[0] >= 2, picked
+        wb = load_workbook(item(app, "a.pdf").result)
+        assert len(wb.sheetnames) == 1, wb.sheetnames
+        assert item(app, "z.pdf").status == "error" and "obrnut" in item(app, "z.pdf").message
+        print("  izbor tabela, provera opsega pre pokretanja: OK")
+
+        # 4) Fajlovi od druge instance (desni klik u Exploreru): --u png --odmah
+        ui_common.save_settings({**ui_common.load_settings(), "excel_mode": "sheets"})
+        app._clear()
+        fwd = single_instance.Forwarded(["--u", "png", "--odmah", str(src / "a.pdf")], str(src), os.getpid())
+        app.events.put(("forwarded", None, [fwd]))
+        end = time.monotonic() + 60
+        while not (app.items and app.items[0].status in ("done", "error")):
+            assert time.monotonic() < end, [(i.path.name, i.status, i.message) for i in app.items]
+            root.update()
+            time.sleep(0.02)
+        wait(root, app)
+        it = app.items[0]
+        assert it.target == "images" and it.image_fmt == "png" and it.status == "done", it
+        assert sorted(p.name for p in src.glob("a_str-*.png")) == ["a_str-001.png", "a_str-002.png", "a_str-003.png"]
+        assert cli.parse(["--samotest", "l.txt", "xlsx:one", "--spoji", "--strane", "1", "a.pdf"]).selftest.mode == "one"
+        print("  prosleđeni fajlovi (--u png --odmah): OK")
+
+        # 5) Podešavanja: _save čuva tuđe ključeve
+        app._save()
+        s = ui_common.load_settings()
+        assert s["neki_tudji_kljuc"] == 7 and s["jezik"] == "sr" and s["pdf_target"] == "xlsx", s
+        print("  podešavanja se spajaju: OK")
+    finally:
+        batch_runner.shutdown()
+        root.destroy()
+        time.sleep(0.3)
+        shutil.rmtree(TMP, ignore_errors=True)
+    print("OK")
+
+
+if __name__ == "__main__":
+    main()

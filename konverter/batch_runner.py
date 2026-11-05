@@ -12,7 +12,8 @@ Dve trake rade istovremeno:
     batch_runner.run(items, batch_runner.Options(out_dir=None, ppt_mode="editable"), events.put, cancel)
 
 Događaji (isti kao do sada): ('start', item, n, total), ('page', item, d, total),
-('done', item, dst), ('error', item, poruka), ('cancelled', item), ('finished',), plus
+('done', item, dst), ('error', item, poruka, traceback), ('skipped', item, ime) kad izlaz
+postoji pa je izabrano „Preskoči“, ('cancelled', item), ('finished',), plus
 (vrsta, item, *args) za povratne pozive iz Options.event_kwargs. Stavka je bilo šta sa
 atributima .path i .target. `emit` se zove iz više thread-ova.
 
@@ -29,6 +30,7 @@ import pickle
 import queue
 import threading
 import time
+import traceback
 from collections import deque
 from concurrent.futures import BrokenExecutor, Future, ProcessPoolExecutor
 from dataclasses import dataclass, field
@@ -36,6 +38,7 @@ from pathlib import Path
 from typing import Callable
 
 import converter as cv
+import output_options as oo
 from applog import log
 from i18n import t
 
@@ -62,39 +65,9 @@ class Options:
     needs_office: Callable | None = None     # item -> bool; podrazumevano needs_office()
 
 
-class OfficeSession(cv.OfficeSession):
-    """Skrivenom Word-u daje „Microsoft Print to PDF“ kao štampač samo te instance.
-
-    Word pri prvom izvozu u PDF raspoređuje strane po podrazumevanom štampaču; ako je to
-    isključen mrežni štampač, čeka ga 45–95 s (izmereno). DoNotSetAsSysDefault=1: sistemski
-    podrazumevani štampač i korisnikov Word ostaju netaknuti."""
-
-    def app(self, name: str):
-        first = name not in self._apps
-        app = super().app(name)
-        if first and name == "Word":
-            printer = pdf_printer()
-            if printer:
-                try:
-                    wb = app.WordBasic
-                    wb._FlagAsMethod("FilePrintSetup")
-                    wb.FilePrintSetup(printer, 0, 0, 1)  # .Printer, .Options, .Network, .DoNotSetAsSysDefault
-                except Exception:
-                    log.info("Word: ne mogu da izaberem PDF štampač", exc_info=True)
-        return app
-
-
-def pdf_printer() -> str | None:
-    """Ime lokalnog „Microsoft Print to PDF“ štampača (ime može biti prevedeno, drajver ne)."""
-    try:
-        import win32print
-
-        for p in win32print.EnumPrinters(win32print.PRINTER_ENUM_LOCAL, None, 2):
-            if (p.get("pDriverName") or "").lower() == "microsoft print to pdf":
-                return p["pPrinterName"]
-    except Exception:
-        pass
-    return None
+# Word dobija „Microsoft Print to PDF“ kao štampač svoje instance u converter.OfficeSession.app()
+OfficeSession = cv.OfficeSession
+pdf_printer = cv.pdf_printer
 
 
 def needs_office(item) -> bool:
@@ -147,7 +120,11 @@ class _Cancelled(Exception):
 
 
 class _ChildError(Exception):
-    """Poruka greške iz pomoćnog procesa (uvek može da se prenese kroz pickle)."""
+    """Poruka greške i traceback iz pomoćnog procesa (uvek mogu da se prenesu kroz pickle)."""
+
+
+class _ChildSkipped(Exception):
+    """Izlaz već postoji, a izabrano je „Preskoči“ (oo.Skipped iz pomoćnog procesa)."""
 
 
 # ---------------------------------------------------------------- skup procesa
@@ -159,8 +136,10 @@ class _Pool:
         self.q = ctx.Queue()
         self.cancel = ctx.Event()
         self.broken = False
-        self.ex = ProcessPoolExecutor(max_workers=workers, mp_context=ctx,
-                                      initializer=_child_init, initargs=(self.q, self.cancel))
+        import i18n
+
+        self.ex = ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_child_init,
+                                      initargs=(self.q, self.cancel, i18n.language()))
 
     def terminate(self):
         """Gasi samo svoje pomoćne procese; posle toga skup se više ne koristi."""
@@ -330,6 +309,8 @@ class _Runner:
             def forward(*args, kind=kind):
                 if cancelled():
                     raise _Cancelled
+                if self.started_at is not None:  # dug OCR pre Office-a ne sme da okine HARD_TIMEOUT
+                    self.started_at = time.monotonic()
                 self._event(kind, item, *args)
             kw[name] = forward
         return kw
@@ -465,11 +446,15 @@ class _Runner:
                     if self.o.post:
                         dst = Path(self.o.post(dst, progress=progress) or dst)
                     self._end(it, "done", dst)
+                except oo.Skipped as e:
+                    self._end(it, "skipped", str(e))
                 except Exception as e:
                     if self.cancel.is_set():
                         self._end(it, "cancelled")
                     else:
-                        self._end(it, "error", self.dialog_message or str(e) or e.__class__.__name__)
+                        log.exception("Konverzija nije uspela: %s -> %s", it.path, it.target)
+                        self._end(it, "error", self.dialog_message or str(e) or e.__class__.__name__,
+                                  traceback.format_exc())
                 finally:
                     self.started_at = None
         finally:
@@ -565,6 +550,10 @@ class _Runner:
                 self._process_end(it, "cancelled")
             elif isinstance(e, BrokenExecutor):
                 self.broken.append(it)
+            elif isinstance(e, _ChildSkipped):
+                self._process_end(it, "skipped", str(e))
+            elif isinstance(e, _ChildError) and len(e.args) > 1:
+                self._process_end(it, "error", e.args[0], e.args[1])
             else:
                 self._process_end(it, "error", str(e) or e.__class__.__name__)
         if self.broken and not self.futures:
@@ -598,9 +587,18 @@ _q = None
 _cancel = None
 
 
-def _child_init(q, cancel_ev):
+def _child_init(q, cancel_ev, language=None):
     global _q, _cancel
     _q, _cancel = q, cancel_ev
+    try:  # spawn ne nasleđuje dnevnik ni jezik glavnog procesa
+        import applog
+        import i18n
+
+        applog.setup_logging()
+        if language:
+            i18n.set_language(language)
+    except Exception:
+        pass
     try:  # interfejs ostaje brz dok procesi rade punom snagom
         import ctypes
 
@@ -613,7 +611,8 @@ def _child_warm():
     """Uvozi biblioteke unapred, pa prva prava konverzija u tom procesu kreće odmah."""
     import importlib
 
-    for name in ("pymupdf", "pypdfium2", "pptx", "openpyxl", "pdfplumber", "PIL.Image", "pdf_pptx"):
+    for name in ("pymupdf", "pypdfium2", "pptx", "openpyxl", "PIL.Image", "pdf_pptx", "pdf_excel",
+                 "page_range", "pdf_password", "ocr"):
         try:
             importlib.import_module(name)
         except Exception:
@@ -644,8 +643,10 @@ def _child_convert(run_id: str, idx: int, src: str, target: str, out_dir: str | 
         if post:
             dst = post(Path(dst), progress=progress) or dst
         return str(dst)
+    except oo.Skipped as e:
+        raise _ChildSkipped(str(e)) from None
     except Exception as e:
         if _cancel.is_set():
             raise _Cancelled from None
         log.exception("Konverzija u pomoćnom procesu nije uspela: %s", src)
-        raise _ChildError(str(e) or e.__class__.__name__) from None
+        raise _ChildError(str(e) or e.__class__.__name__, traceback.format_exc()) from None

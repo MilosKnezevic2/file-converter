@@ -388,14 +388,11 @@ def test_compat(pdf: Path):
         pass
     assert not (WORK / "los.xlsx").exists()
 
-    # Ceo convert() kroz converter.pdf_to_excel zamenjen novim (kao posle integracije)
-    old = converter.pdf_to_excel
-    converter.pdf_to_excel = pdf_excel.pdf_to_excel
-    try:
-        out = converter.convert(None, pdf, converter.EXCEL, WORK / "out")
-    finally:
-        converter.pdf_to_excel = old
+    # Ceo convert(): converter.pdf_to_excel je posle integracije omotač oko pdf_excel.export
+    out = converter.convert(None, pdf, converter.EXCEL, WORK / "out")
     assert out.exists() and out.suffix == ".xlsx"
+    out = converter.convert(None, pdf, converter.EXCEL, WORK / "out", excel_one_sheet=True)
+    assert load_workbook(out).sheetnames == [pdf_excel.t("Tabele")], load_workbook(out).sheetnames
     print("  kompatibilnost sa converter.convert: OK")
 
 

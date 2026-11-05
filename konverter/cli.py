@@ -3,7 +3,10 @@
     "Konverter fajlova.exe" --u docx --odmah "C:\\…\\ugovor.pdf"   (iz menija desnog klika)
     "Konverter fajlova.exe" a.pdf b.docx                          (prevučeno na prečicu, „Pošalji u“)
     "Konverter fajlova.exe" --registruj-meni | --odjavi-meni       (instaler)
-    "Konverter fajlova.exe" --samotest <log> <docx|pptx|xlsx> fajl…  (provera zapakovane aplikacije)
+    "Konverter fajlova.exe" --samotest <log> <docx|pptx|xlsx|images>[:režim] [--lozinka L]
+                            [--strane "1-3"] [--spoji] fajl…    (provera zapakovane aplikacije)
+
+Režim posle dvotačke: za xlsx „sheets|one|pick“, za pptx „editable|images“.
 """
 
 from __future__ import annotations
@@ -31,6 +34,10 @@ class SelfTest:
     log: Path
     target: str
     files: list[str]
+    mode: str | None = None          # „xlsx:one“ → one, „pptx:images“ → images
+    password: str | None = None      # --lozinka: proba se za svaki šifrovan fajl, dijalog se ne otvara
+    pages: str = ""                  # --strane
+    merge: bool = False              # --spoji: sve slike u jedan PDF
 
 
 @dataclass
@@ -82,6 +89,9 @@ def _parser() -> _Parser:
     p.add_argument("--registruj-meni", dest="register_menu", action="store_true")
     p.add_argument("--odjavi-meni", dest="unregister_menu", action="store_true")
     p.add_argument("--samotest", nargs=2, metavar=("LOG", "FORMAT"))
+    p.add_argument("--lozinka", metavar="LOZINKA")
+    p.add_argument("--strane", metavar="STRANE")
+    p.add_argument("--spoji", action="store_true")
     p.add_argument("files", nargs="*")
     return p
 
@@ -97,11 +107,13 @@ def parse(argv: list[str], cwd: str | Path | None = None) -> Options:
                    unregister_menu=ns.unregister_menu, files=files)
     if ns.samotest:
         log, target = ns.samotest
-        target = _ALIASES.get(target.lower(), target.lower())
-        if target not in (cv.WORD, cv.PPT, cv.EXCEL):
-            raise CliError(t("--samotest prima docx, pptx ili xlsx"))
+        target, _, mode = target.lower().partition(":")
+        target = _ALIASES.get(target, target)
+        if target not in (cv.WORD, cv.PPT, cv.EXCEL, cv.IMAGES):
+            raise CliError(t("--samotest prima docx, pptx, xlsx ili images"))
         opts.selftest = SelfTest(Path(log) if Path(log).is_absolute() else base / log, target,
-                                 [str(f) for f in files])
+                                 [str(f) for f in files], mode=mode or None, password=ns.lozinka,
+                                 pages=ns.strane or "", merge=ns.spoji)
     return opts
 
 

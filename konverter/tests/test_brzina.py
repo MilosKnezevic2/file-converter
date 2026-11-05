@@ -231,7 +231,7 @@ def test_session_restart_and_watchdog():
     check_order(ev, items)
     res = {it.path.name: outcome(ev, it) for it in items}
     assert res["a.docx"][0] == "done" and res["c.docx"][0] == "done" and res["e.docx"][0] == "done"
-    assert res["b.docx"] == ("error", items[1], "Office je pao")
+    assert res["b.docx"][:3] == ("error", items[1], "Office je pao")   # 4. element: traceback (#19)
     assert res["d.docx"][0] == "error" and "licencni ugovor" in res["d.docx"][2], res["d.docx"]
     assert len(FakeSession.made) == 3, "posle prekida ide nova sesija"
     assert all(s.closed for s in FakeSession.made)

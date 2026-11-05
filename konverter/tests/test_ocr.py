@@ -240,10 +240,12 @@ def test_conversions(scan: Path):
             results[name] = r
             print(f"  {name}: {r:.0%} reči  ({res.name})")
     assert all(r >= 0.8 for r in results.values()), results
-    # Bez OCR-a pdf_pptx ne bi dao nijednu reč (strana je samo slika)
+    # Bez OCR-a pdf_pptx ne bi dao nijednu reč (strana je samo slika); convert ga radi sam ako je uključen
     with cv.OfficeSession() as session:
-        bare = cv.convert(session, scan, cv.PPT, out_dir, ppt_mode=cv.PPT_EDITABLE)
+        bare = cv.convert(session, scan, cv.PPT, out_dir, ppt_mode=cv.PPT_EDITABLE, ocr_enabled=False)
+        auto = cv.convert(session, scan, cv.PPT, out_dir, ppt_mode=cv.PPT_EDITABLE)
     assert recall(pptx_text(bare)) < 0.1
+    assert recall(pptx_text(auto)) >= 0.8
 
 
 def test_unavailable(scan: Path):

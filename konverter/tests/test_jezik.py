@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -204,11 +205,14 @@ INTEGRATED = ("app.pyw", "converter.py", "pdf_pptx.py", "ui_common.py")
 
 
 def apply_replacements(folder: Path) -> list[str]:
-    """Primeni REPLACEMENTS na fajlove u folder; vraća spisak problema (prazno = sve u redu)."""
+    """Primeni REPLACEMENTS na fajlove u folder; vraća spisak problema (prazno = sve u redu).
+    Fajl koji već koristi t() (integrisan) sme da nema stari tekst: ta stavka je već primenjena."""
     problems = []
     texts = {name: (folder / name).read_text(encoding="utf-8") for name in {r[0] for r in REPLACEMENTS}}
     for name, old, new, count in REPLACEMENTS:
         found = texts[name].count(old)
+        if found == 0 and re.search(r"^from i18n import t\b", texts[name], re.M):
+            continue
         if found != count:
             problems.append(f"{name}: očekivano {count}×, nađeno {found}×: {old[:70]!r}")
             continue
@@ -455,9 +459,8 @@ def test_integration_copy():
     if copy.exists():
         shutil.rmtree(copy)
     copy.mkdir(parents=True)
-    for name in INTEGRATED + ("i18n.py", "i18n_en.py", "pdf_pptx_shapes.py", "applog.py", "version.py"):
-        if (SRC / name).exists():
-            shutil.copy2(SRC / name, copy / name)
+    for path in list(SRC.glob("*.py")) + list(SRC.glob("*.pyw")):  # app.pyw i converter.py uvoze ostale module
+        shutil.copy2(path, copy / path.name)
     problems = apply_replacements(copy)
     assert not problems, "Beleška 14-jezik.md ne odgovara trenutnom kodu:\n" + "\n".join(problems)
     for name in ("app.pyw", "converter.py", "pdf_pptx.py"):
@@ -465,7 +468,8 @@ def test_integration_copy():
 
     r = i18n_check.check(copy)
     in_scope = lambda rel: rel in INTEGRATED
-    assert not r["missing"], list(r["missing"])[:10]
+    missing = [k for k, where in r["missing"].items() if any(in_scope(w[0]) for w in where)]
+    assert not missing, missing[:10]
     assert not r["mismatch"], [(f.file, f.text, f.hint) for f in r["mismatch"]]
     left = [f for f in r["untranslated"] if in_scope(f.file)
             and not f.text.startswith("greška pri prepoznavanju grafikona")]  # samo za dnevnik (vidi belešku)

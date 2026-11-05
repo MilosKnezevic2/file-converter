@@ -94,7 +94,7 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "Neispravan poziv programa: {m}": "Invalid program arguments: {m}",
     "nepoznat format „{v}“ (dozvoljeno: {ok})": "unknown format “{v}” (allowed: {ok})",
     "--registruj-meni i --odjavi-meni ne mogu zajedno": "--registruj-meni and --odjavi-meni can't be used together",
-    "--samotest prima docx, pptx ili xlsx": "--samotest accepts docx, pptx or xlsx",
+    "--samotest prima docx, pptx, xlsx ili images": "--samotest accepts docx, pptx, xlsx or images",
 
     # ------------------------------------------------------------ history_window.py
     "danas {hm}": "today {hm}",
@@ -547,4 +547,11 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "✓ Već je optimalan, kopiran bez izmena": "✓ Already optimal, copied unchanged",
     "Gotovo! Ušteđeno ukupno {size}. Dvoklik na red otvara fasciklu.":
         "Done! Saved {size} in total. Double-click a row to open the folder.",
+    # integracija: pozadina
+    "Slika": "Image",
+    "Svaka strana PDF-a postaje posebna slika (ime_str-001.png …) u izabranoj rezoluciji.":
+        "Each PDF page becomes a separate image (name_str-001.png …) at the chosen resolution.",
+    "Preskočeno — {name} već postoji": "Skipped — {name} already exists",
+    "Preskočeno": "Skipped",
+    "{n} preskočeno": "{n} skipped",
 }

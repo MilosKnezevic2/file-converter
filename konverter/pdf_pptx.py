@@ -23,6 +23,7 @@ import statistics
 from collections import Counter
 
 import pdf_pptx_shapes as shapes_mod
+from i18n import t
 
 EMU = 12700                 # EMU u jednom tipografskom poenu
 MAX_PATHS = 2500            # preko ovoga je strana „mapa/grafika“: vektori idu kao jedna slika
@@ -46,9 +47,9 @@ def convert(src, dst, progress=None, slide_size="auto"):
 
     doc = pymupdf.open(str(src))
     if doc.needs_pass:
-        raise RuntimeError("PDF je zaštićen lozinkom.")
+        raise RuntimeError(t("PDF je zaštićen lozinkom."))
     if len(doc) == 0:
-        raise RuntimeError("PDF nema nijednu stranu.")
+        raise RuntimeError(t("PDF nema nijednu stranu."))
 
     prs = Presentation()
     # PowerPoint ima jednu veličinu slajda; strane drugačije veličine se uklapaju i centriraju
@@ -260,7 +261,7 @@ class _PageBuilder:
         try:
             charts, reasons = shapes_mod.find_charts(drawings, spans, self.page.rect)
         except Exception as e:
-            self.notes.append(f"greška pri prepoznavanju grafikona ({e})")
+            self.notes.append(f"greška pri prepoznavanju grafikona ({e})")  # i18n: ne (samo dnevnik)
             return []
         self.notes += reasons
         return charts
