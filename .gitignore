@@ -6,3 +6,4 @@ dist/
 .pytest_cache/
 konverter/tests/_out/
 installer/shellext/out/
+konverter/modeli/

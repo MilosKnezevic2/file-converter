@@ -171,6 +171,7 @@ def compare(src, rendered, same_layout: bool = True) -> dict:
             pages.insert(0, {"page": 0, "score": round(100 * recall_all),
                              "issues": [t("Nedostaje tekst ({p} %): {words}", p=round(100 * (1 - recall_all)),
                                           words=", ".join(missing))]})
+    _ocr_notes(src, pages)
     recall = found_words / tot_words if tot_words else 1.0
     place = placed / tot_pieces if tot_pieces else None
     vis = sum(visual) / len(visual) if visual else None
@@ -182,6 +183,25 @@ def compare(src, rendered, same_layout: bool = True) -> dict:
     return {"score": max(0, round(score)), "recall": recall, "place": place, "visual": vis,
             "pages": pages, "page_count": (n, len(pymupdf.open(str(rendered)))) if not same_layout else (n, n),
             "layout": "same" if same_layout else "flow"}
+
+
+def _ocr_notes(src, pages):
+    """Skenirane strane: original nema tekst za poređenje, pa ocena uzima sigurnost OCR-a."""
+    try:
+        import ocr
+
+        stats = ocr.stats_for(src)
+    except Exception:
+        return
+    for p in pages:
+        st = stats.get(p["page"] - 1) if p["page"] else None
+        if not st:
+            continue
+        mean, low = st
+        p["ocr"] = mean
+        if low:
+            p["issues"].append(t("OCR: nesigurne reči ({n}): {words}", n=len(low), words=", ".join(low[:8])))
+        p["score"] = max(0, round(p["score"] - (1 - mean) * 60))
 
 
 def _gray(page, width=THUMB):

@@ -256,6 +256,7 @@ def test_unavailable(scan: Path):
                                  "da se pretvori u tekst."))
 
     ocr._winrt = broken
+    os.environ["KONVERTER_OCR"] = "windows"      # bez PP-OCR modela: ostaje samo Windows OCR
     try:
         assert not ocr.is_available()
         try:
@@ -274,6 +275,7 @@ def test_unavailable(scan: Path):
             pass
     finally:
         ocr._winrt = real
+        os.environ.pop("KONVERTER_OCR", None)
     try:
         ocr.ocr_pdf(scan, TMP / "x.pdf", lang="xx-Nepostoji")
         raise AssertionError("očekivana greška")

@@ -36,7 +36,7 @@ ICON = SRC / "ikona.ico"
 sys.path.insert(0, str(SRC))
 import version  # noqa: E402
 
-SKIP_DIRS = {"tests", "integration", "__pycache__", "build", "dist", "_out"}
+SKIP_DIRS = {"tests", "integration", "__pycache__", "build", "dist", "_out", "modeli"}
 DATA_EXT = {".ico", ".png", ".gif", ".json"}
 # pptx, pypdfium2, openpyxl i tkinterdnd2 (samo win-arm64) imaju hook-ove u pyinstaller-hooks-contrib;
 # --collect-all za pymupdf bi vukao i mupdf-devel (.lib + zaglavlja, ~6 MB)
@@ -44,7 +44,7 @@ COLLECT = ["--hidden-import", "pymupdf", "--collect-submodules", "pymupdf", "--c
            "--hidden-import", "tkinterdnd2", "--hidden-import", "PIL.ImageTk", "--hidden-import", "win32crypt",
            "--collect-submodules", "fontTools.subset", "--collect-submodules", "fontTools.ttLib.tables"]
 OPTIONAL_COLLECT = ["winrt", "pillow_heif"]   # uvoze se lenjo (OCR, HEIC); samo ako su instalirani
-OPTIONAL_IMPORTS = ["_pillow_heif", "pystray._win32"]   # isto; pystray (ikonica za --pozadina) nije obavezan
+OPTIONAL_IMPORTS = ["_pillow_heif", "pystray._win32", "scipy.ndimage"]  # scipy: PP-OCR (ocr_engine)   # isto; pystray (ikonica za --pozadina) nije obavezan
 # Pythonwin/MFC, delovi lxml-a i stdlib-a koje niko ne koristi; pdfplumber/pdfminer/cryptography više
 # ne koristi nijedna konverzija (PDF → Excel je PyMuPDF). ssl ostaje (updater, https).
 EXCLUDE = ["win32ui", "pywin", "win32uiole", "dde", "win32trace",
@@ -94,6 +94,8 @@ def collect_args(find=importlib.util.find_spec) -> list[str]:
     for pkg in OPTIONAL_COLLECT:
         if _installed(find, pkg):
             args += ["--collect-all", pkg]
+    if _installed(find, "onnxruntime"):             # PP-OCR; --collect-all bi vukao i alate za trening
+        args += ["--hidden-import", "onnxruntime", "--collect-binaries", "onnxruntime"]
     for mod in OPTIONAL_IMPORTS:
         if _installed(find, mod.split(".")[0]):
             args += ["--hidden-import", mod]
@@ -183,13 +185,31 @@ def make_payload(app_dir: Path, uninstaller: Path, menu: bool) -> Path:
     return payload
 
 
+def add_ocr_models(app_dir: Path):
+    """PP-OCR modeli (≈155 MB, SHA-256 provereni) u <app>\\modeli — bez njih OCR koristi Windows OCR."""
+    try:
+        import ocr_models
+
+        src = ocr_models.ensure(verbose=True)
+    except Exception as e:
+        print(f"  OCR modeli: nisu preuzeti ({e}); aplikacija će koristiti Windows OCR", flush=True)  # i18n: ne
+        return
+    dst = app_dir / "modeli"
+    shutil.rmtree(dst, ignore_errors=True)
+    dst.mkdir()
+    for key in ocr_models.MODELS:
+        shutil.copy2(ocr_models.path(key), dst / ocr_models.path(key).name)
+    shutil.copy2(src / "izvori.txt", dst / "izvori.txt")
+    print(f"  OCR modeli: {dir_size(dst) / 1e6:.0f} MB", flush=True)  # i18n: ne
+
+
 def add_modern_menu(app_dir: Path):
     """Moderni meni (Windows 11): x64 DLL, AppxManifest.xml i slike u fasciklu aplikacije."""
     out = INST / "shellext" / "out" / "x64"
     if not (out / "KonverterMeni.dll").exists() or (out / "KonverterMeni.dll").stat().st_mtime <             (INST / "shellext" / "KonverterMeni.cpp").stat().st_mtime:
         r = subprocess.run([sys.executable, "-I", "-X", "utf8", str(INST / "shellext" / "build_shellext.py")])
         if r.returncode or not (out / "KonverterMeni.dll").exists():
-            print("  moderni meni: DLL nije napravljen (nema MSVC?), preskačem", flush=True)
+            print("  moderni meni: DLL nije napravljen (nema MSVC?), preskačem", flush=True)  # i18n: ne
             return
     shutil.copy2(out / "KonverterMeni.dll", app_dir / "KonverterMeni.dll")
     shutil.copy2(out / "AppxManifest.xml", app_dir / "AppxManifest.xml")
@@ -220,7 +240,7 @@ def sign(paths) -> bool:
     Bez sertifikata vraća False (instaler radi, ali ga SmartScreen označava kao nepoznat)."""
     pfx, thumb = os.environ.get("KF_SIGN_PFX"), os.environ.get("KF_SIGN_THUMB")
     if not (pfx or thumb):
-        print("  potpis: preskočen (nije podešen KF_SIGN_PFX ni KF_SIGN_THUMB)", flush=True)
+        print("  potpis: preskočen (nije podešen KF_SIGN_PFX ni KF_SIGN_THUMB)", flush=True)  # i18n: ne
         return False
     tool = _signtool()
     if tool is None:
@@ -261,6 +281,7 @@ def main(argv=None) -> int:
         raise SystemExit("Nema exe-a aplikacije posle build-a.")
     sign([app_dir / f"{version.APP_NAME}.exe"])
     add_modern_menu(app_dir)
+    add_ocr_models(app_dir)
     shutil.copy2(INST / "LICENCE-TRECIH-STRANA.txt", app_dir / "LICENCE-TRECIH-STRANA.txt")
     print("2/3 deinstalacija", flush=True)
     uninstaller = build_uninstaller(a.clean)

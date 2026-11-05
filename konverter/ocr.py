@@ -50,6 +50,15 @@ class OcrError(ConversionError):
     pass
 
 
+# Sigurnost OCR-a po strani, za kontrolu kvaliteta: ime fajla -> {strana: (prosek, [nesigurne reči])}
+STATS: dict[str, dict[int, tuple[float, list[str]]]] = {}
+LOW_CONF = 0.8
+
+
+def stats_for(path) -> dict[int, tuple[float, list[str]]]:
+    return STATS.get(Path(path).name, {})
+
+
 @dataclass
 class Word:
     text: str
@@ -73,7 +82,28 @@ def _winrt():
     return OcrEngine, Language, SoftwareBitmap, BitmapPixelFormat, AsyncStatus
 
 
+def _paddle_ok() -> bool:
+    """PP-OCR (ocr_engine) ima modele i onnxruntime; KONVERTER_OCR=windows ga isključuje (testovi)."""
+    if os.environ.get("KONVERTER_OCR", "").lower() == "windows":
+        return False
+    try:
+        import ocr_models
+        import onnxruntime  # noqa: F401
+
+        return ocr_models.available()
+    except Exception:
+        return False
+
+
+PADDLE_LANGS = [("sr-Latn", "srpski (latinica)"), ("sr-Cyrl", "српски (ћирилица)"), ("en", "English"),
+                ("de", "Deutsch"), ("hr", "hrvatski"), ("bs", "bosanski"), ("sl", "slovenščina"),  # i18n: ne
+                ("fr", "français"), ("it", "italiano"), ("es", "español"), ("ru", "русский"),
+                ("uk", "українська"), ("bg", "български"), ("mk", "македонски")]
+
+
 def is_available() -> bool:
+    if _paddle_ok():
+        return True
     try:
         return bool(languages())
     except Exception:
@@ -81,12 +111,31 @@ def is_available() -> bool:
 
 
 def languages() -> list[tuple[str, str]]:
-    """Instalirani OCR jezici u Windowsu: [(oznaka, ime na tom jeziku)]."""
+    """OCR jezici: sa PP-OCR modelima svi podržani (latinica i ćirilica uvek), inače
+    instalirani jezici Windows OCR-a: [(oznaka, ime na tom jeziku)]."""
+    if _paddle_ok():
+        return list(PADDLE_LANGS)
     OcrEngine = _winrt()[0]
     return [(lang.language_tag, lang.native_name) for lang in OcrEngine.available_recognizer_languages]
 
 
+def _paddle_lang_ok(lang: str | None) -> bool:
+    if not lang or lang.lower() in ("auto", "sistem"):
+        return True
+    primary = lang.lower().replace("_", "-").split("-")[0]
+    return primary in {code.lower().split("-")[0] for code, _ in PADDLE_LANGS}
+
+
 def _engine(lang: str | None):
+    if _paddle_ok():
+        if not _paddle_lang_ok(lang):
+            raise OcrError(t("OCR jezik „{lang}“ nije podržan.", lang=lang))
+        try:
+            import ocr_engine
+
+            return ocr_engine.Engine(lang)
+        except Exception:
+            log.exception("PP-OCR nije mogao da se pokrene; koristim Windows OCR")
     OcrEngine, Language = _winrt()[:2]
     if lang:
         try:
@@ -111,6 +160,8 @@ def _engine(lang: str | None):
 
 def _recognize(engine, gray) -> tuple[list[list[Word]], float]:
     """Prepoznaj sivu PIL sliku. Vraća redove reči (u pikselima) i ugao iskošenja."""
+    if hasattr(engine, "recognize"):            # PP-OCR (ocr_engine.Engine)
+        return engine.recognize(gray)
     _, _, SoftwareBitmap, BitmapPixelFormat, AsyncStatus = _winrt()
     bmp = SoftwareBitmap.create_copy_from_buffer(gray.tobytes(), BitmapPixelFormat.GRAY8, gray.width, gray.height)
     # Bez .get(): ono ne radi u STA thread-u, a radni thread aplikacije je STA zbog Office COM-a.
@@ -233,15 +284,17 @@ def ocr_pdf(src, dst, lang: str | None = None, progress=None, mode: str = MODE_S
             engine = _engine(lang)
             font = _font()
             chars: set[str] = set()
+            STATS[src.name] = {}
             for n, pno in enumerate(pages, start=1):
                 try:
-                    chars |= _ocr_page(doc, pno, engine, font, mode, dpi)
+                    chars |= _ocr_page(doc, pno, engine, font, mode, dpi, STATS[src.name])
                 except Exception:   # jedna neobična strana ne sme da obori ceo dokument
                     log.exception("OCR strane %d nije uspeo", pno + 1)
                 if progress:
                     progress(n, len(pages))
             doc.subset_fonts()
-            _fix_tounicode(doc, pages, font, chars)
+            for name, f in {FONT_NAME: font, **{n: f for n, f in _style_fonts(font).values()}}.items():
+                _fix_tounicode(doc, pages, f, chars, name)
         dst.parent.mkdir(parents=True, exist_ok=True)
         doc.save(_long(dst), garbage=3, deflate=True)
     finally:
@@ -295,7 +348,7 @@ def _open(src: Path):
         raise OcrError(t("Ne mogu da otvorim PDF: {err}", err=e)) from e
 
 
-def _fix_tounicode(doc, pages, font, chars):
+def _fix_tounicode(doc, pages, font, chars, fontname=FONT_NAME):
     """PyMuPDF piše ToUnicode sa „bfrange“ nizovima koje Wordov PDF Reflow ne razume (iz
     teksta pravi brojeve glifova), a razmak mapira u U+00A0. Zato ga zamenjujemo prostim
     „bfchar“ spiskom samo za upotrebljena slova; brojevi glifova ostaju isti i posle subset-a."""
@@ -315,7 +368,7 @@ def _fix_tounicode(doc, pages, font, chars):
             "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
             "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
             + "\n".join(blocks) + "\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n").encode()
-    xrefs = {f[0] for pno in pages for f in doc[pno].get_fonts() if f[4] == FONT_NAME and f[2] == "Type0"}
+    xrefs = {f[0] for pno in pages for f in doc[pno].get_fonts() if f[4] == fontname and f[2] == "Type0"}
     for x in xrefs:
         kind, val = doc.xref_get_key(x, "ToUnicode")
         if kind == "xref":
@@ -330,6 +383,24 @@ def _fix_tounicode(doc, pages, font, chars):
 def _utf16(ch: str) -> list[int]:
     data = ch.encode("utf-16-be")
     return [int.from_bytes(data[i:i + 2], "big") for i in range(0, len(data), 2)]
+
+
+STYLE_FILES = {(False, False): ("arial.ttf", ""), (True, False): ("arialbd.ttf", "b"),
+               (False, True): ("ariali.ttf", "i"), (True, True): ("arialbi.ttf", "bi")}
+
+
+def _style_fonts(regular) -> dict:
+    """(podebljano, kurziv) -> (ime fonta u PDF-u, pymupdf.Font); bez fajla stila: običan."""
+    import pymupdf
+
+    folder = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    out = {}
+    for key, (fname, suffix) in STYLE_FILES.items():
+        if suffix and (folder / fname).exists():
+            out[key] = (FONT_NAME + suffix, pymupdf.Font(fontfile=str(folder / fname)))
+        else:
+            out[key] = (FONT_NAME, regular)
+    return out
 
 
 def _font():
@@ -352,7 +423,7 @@ def _render(page, dpi: int, max_dim: int = 9999):
     return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
 
-def _ocr_page(doc, pno: int, engine, font, mode: str, dpi: int) -> set[str]:
+def _ocr_page(doc, pno: int, engine, font, mode: str, dpi: int, stats=None) -> set[str]:
     from PIL import Image
 
     page = doc[pno]
@@ -368,6 +439,10 @@ def _ocr_page(doc, pno: int, engine, font, mode: str, dpi: int) -> set[str]:
         gray = gray.rotate(deskew, resample=Image.BICUBIC, fillcolor=_median(gray))
         lines, _ = _recognize(engine, gray)
     k = page.rect.width / rgb.width   # piksel -> poen
+    if stats is not None:
+        confs = [(getattr(w, "conf", 1.0), w.text) for ln in lines for w in ln]
+        if confs:
+            stats[pno] = (sum(c for c, _ in confs) / len(confs), [t_ for c, t_ in confs if c < LOW_CONF][:12])
 
     if mode == MODE_EDITABLE:
         # Strana se pravi iznova: uspravna, ispravljena, sa vidljivim tekstom
@@ -386,7 +461,13 @@ def _ocr_page(doc, pno: int, engine, font, mode: str, dpi: int) -> set[str]:
         doc.delete_page(pno)
         page = doc.new_page(pno, width=rgb.width * k, height=rgb.height * k)
         _place_graphics(page, img, k, *graphics)
-        _write(page, plain, k, font, colors)
+        try:
+            import ocr_engine
+
+            styles = ocr_engine.styles(gray, plain)          # podebljano / kurziv po reči
+        except Exception:
+            styles = None
+        _write(page, plain, k, font, colors, styles=styles)
         if inside:
             _write(page, inside, k, font, None)
     else:
@@ -408,6 +489,18 @@ def _good_letters(lines) -> tuple[int, float]:
 def _orientation(engine, gray, lines) -> int:
     """Za koliko stepeni (suprotno od kazaljke) treba okrenuti sliku da tekst bude uspravan.
     Windows OCR čita samo uspravan tekst; postrance ili naopako daje kratke besmislene reči."""
+    if hasattr(engine, "horizontal_score"):              # PP-OCR čita i postrance: broji vodoravne redove
+        words = [w for ln in lines for w in ln if len(w.text) >= 3]
+        if words:
+            wide = sum((w.x1 - w.x0) > 1.2 * (w.y1 - w.y0) for w in words) / len(words)
+            conf = sum(getattr(w, "conf", 1.0) for w in words) / len(words)
+            if wide >= 0.8 and conf >= 0.85:
+                return 0                                   # uspravna strana: proba okretanja nije potrebna
+        small = gray.reduce(2) if gray.width > 2000 else gray
+        scores = {turn: engine.horizontal_score(small.rotate(turn, expand=True) if turn else small)
+                  for turn in (0, 90, 180, 270)}
+        best = max(scores, key=scores.get)
+        return best if best and scores[best] > 1.3 * scores[0] + 5 else 0
     letters, ratio = _good_letters(lines)
     if letters >= 40 and ratio >= 0.8:
         return 0
@@ -444,7 +537,7 @@ def _back(x: float, y: float, turn: int, size) -> tuple[float, float]:
 
 # ---------------------------------------------------------------- upis teksta
 
-def _write(page, lines: list[list[Word]], k: float, font, colors, turn: int = 0, size=None):
+def _write(page, lines: list[list[Word]], k: float, font, colors, turn: int = 0, size=None, styles=None):
     """Upiši reči na stranu (koordinate su vizuelne; /Rotate strane PyMuPDF rešava sam).
     colors=None: nevidljiv sloj; inače vidljiv tekst u toj boji. turn: tekst na slici je
     okrenut, pa se reči vraćaju na mesto i pišu pod istim uglom."""
@@ -454,6 +547,8 @@ def _write(page, lines: list[list[Word]], k: float, font, colors, turn: int = 0,
     fontname = "helv" if font.name == "Helvetica" else FONT_NAME
     if fontname == FONT_NAME:
         page.insert_font(fontname=FONT_NAME, fontbuffer=font.buffer)
+    variants = _style_fonts(font) if (styles and visible and fontname == FONT_NAME) else {}
+    inserted = {FONT_NAME}
     shape = page.new_shape()
     layout = []
     for words in lines:
@@ -467,7 +562,14 @@ def _write(page, lines: list[list[Word]], k: float, font, colors, turn: int = 0,
         for wi, (w, box) in enumerate(zip(words, boxes)):
             # Pravi razmak posle reči: inače Word/pdfplumber spajaju reči kad je razmak uzak
             text = w.text + (" " if wi < len(words) - 1 else "")
-            natural = font.text_length(w.text, fontsize=fs)
+            wfont, wname = font, fontname
+            if variants:
+                st = styles[li][wi] if li < len(styles) and wi < len(styles[li]) else (False, False)
+                wname, wfont = variants.get(st, (fontname, font))
+                if wname not in inserted:
+                    page.insert_font(fontname=wname, fontbuffer=wfont.buffer)
+                    inserted.add(wname)
+            natural = wfont.text_length(w.text, fontsize=fs)
             scale = max(0.4, min(2.5, box.width / natural)) if natural > 0 else 1.0
             if visible and 0.97 <= scale <= 1.25:
                 # Vidljiv tekst se ne razvlači (pdf_pptx sam podešava razmak slova), ali se
@@ -484,7 +586,7 @@ def _write(page, lines: list[list[Word]], k: float, font, colors, turn: int = 0,
                 font_size = fs
                 if abs(scale - 1.0) > 0.01:
                     kw["morph"] = (point, pymupdf.Matrix(scale, 1))
-            shape.insert_text(point, text, fontsize=font_size, fontname=fontname,
+            shape.insert_text(point, text, fontsize=font_size, fontname=wname,
                               render_mode=0 if visible else 3,
                               color=colors[li][wi] if visible else (0, 0, 0), **kw)
     shape.commit()

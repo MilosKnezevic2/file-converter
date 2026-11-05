@@ -907,6 +907,8 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
         "The score is in the QUALITY column; right-click → “Quality check…” shows the differences per page.",
     "Instaler za ažuriranje nije potpisan istim izdavačem kao aplikacija i neće biti pokrenut.":
         "The update installer is not signed by the same publisher as the app and will not be run.",
+    "OCR jezik „{lang}“ nije podržan.": "OCR language “{lang}” is not supported.",
+    "OCR: nesigurne reči ({n}): {words}": "OCR: uncertain words ({n}): {words}",
     "Izgled:": "Layout:",
     "Tok teksta": "Flowing text",
     "Slajdovi (PowerPoint, Keynote) dobijaju verni izgled, a ostali dokumenti tok teksta sa pasusima. "

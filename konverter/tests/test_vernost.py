@@ -189,6 +189,7 @@ def main():
     _test_word()
     _test_quality()
     _test_charts()
+    _test_ocr_engine()
     if not os.environ.get("KF_KEEP"):
         shutil.rmtree(WORK, ignore_errors=True)
     print("OK")
@@ -530,6 +531,77 @@ def _test_charts():
     assert shapes and "Prvi red levo" in shapes[0].text_frame.text, "levo poravnat tekst nije u obliku"
     assert shapes[0].text_frame.paragraphs[0].alignment == PP_ALIGN.LEFT
     print("  grafikoni (vodoravni, naslagani, linijski, pita) sa tačnim podacima; levo poravnat tekst u obliku: OK")
+
+
+OCR_LINES = {
+    "latinica": [("Đak čita ćirilicu i latinicu: šuma, žaba, Ćuprija, Džep.", "arial.ttf", 34),
+                 ("Ugovor br. 2024/118, iznos 1.234,56 RSD (PDV 20 %).", "times.ttf", 34),
+                 ("Podebljan naslov poglavlja", "arialbd.ttf", 44),
+                 ("Kurziv za naglasak u rečenici", "ariali.ttf", 34)],
+    "cirilica": [("Ђак чита ћирилицу: шума, жаба, Ћуприја и љубав.", "arial.ttf", 34),
+                 ("Њива, Љубиша, Јована и Ђорђе су у Београду.", "calibri.ttf", 30)],
+}
+
+
+def _scan(lines, degrade):
+    """Veštački sken: 300 dpi, a „loš“ je okrenut 2°, upola manji, zamućen i sa šumom."""
+    import random
+
+    from PIL import ImageDraw, ImageFilter, ImageFont
+
+    img = Image.new("L", (2480, 300 + 110 * len(lines)), 255)
+    d = ImageDraw.Draw(img)
+    y = 150
+    for text, font, size in lines:
+        d.text((150, y), text, font=ImageFont.truetype(str(FONTS / font), int(size * 300 / 72 / 2.6)), fill=0)
+        y += 110
+    if degrade:
+        img = img.rotate(2.0, resample=Image.BICUBIC, fillcolor=255)
+        img = img.resize((img.width // 2, img.height // 2), Image.BILINEAR).filter(ImageFilter.GaussianBlur(0.9))
+        rnd, px = random.Random(7), img.load()
+        for _ in range(img.width * img.height // 25):
+            x, yy = rnd.randrange(img.width), rnd.randrange(img.height)
+            px[x, yy] = max(0, min(255, px[x, yy] + rnd.randint(-90, 90)))
+    return img
+
+
+def _cer(ref, hyp):
+    a, b = ref.replace(" ", ""), hyp.replace(" ", "")
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1] / max(1, len(a))
+
+
+def _test_ocr_engine():
+    """PP-OCR (ocr_engine): latinica i ćirilica na lošem skenu, nagib, razmaci, podebljano/kurziv."""
+    import ocr_models
+
+    if not ocr_models.available():
+        print("  PP-OCR: preskočeno (nema modela; py -I -X utf8 konverter\\ocr_models.py)")
+        return
+    import ocr_engine
+
+    eng = ocr_engine.Engine()
+    for name, lines in OCR_LINES.items():
+        ref = " ".join(t for t, _, _ in lines)
+        got, angle = eng.recognize(_scan(lines, degrade=True))
+        text = " ".join(w.text for ln in got for w in ln)
+        e = _cer(ref, text)
+        assert e < 0.02, (name, e, text)
+        assert 1.0 < angle < 3.0, angle                        # sken je okrenut 2°
+        assert len(text.split()) >= 0.9 * len(ref.split()), ("razmaci", text)
+        print(f"  PP-OCR {name}, loš sken: greška {100 * e:.1f} %, nagib {angle:+.1f}°")
+    img = _scan(OCR_LINES["latinica"], degrade=False)
+    got, _ = eng.recognize(img)
+    st = ocr_engine.styles(img, got)
+    flags = {" ".join(w.text for w in ln)[:9]: s for ln, s in zip(got, st)}
+    assert all(b for b, _ in flags["Podebljan"]) and not any(i for _, i in flags["Podebljan"])
+    assert all(i for _, i in flags["Kurziv za"]) and not any(b for b, _ in flags["Ugovor br"])
+    print("  PP-OCR stil: podebljano i kurziv prepoznati, običan tekst bez oznaka")
 
 
 if __name__ == "__main__":

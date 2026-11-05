@@ -56,7 +56,7 @@ def run_cl(arch: str, args: list[str], cwd: Path):
     bat.unlink(missing_ok=True)
     if r.returncode:
         print(r.stdout[-3000:], r.stderr[-2000:])
-        raise SystemExit(f"Prevođenje nije uspelo ({arch}).")
+        raise SystemExit(f"Prevođenje nije uspelo ({arch}).")  # i18n: ne
 
 
 def build_dll(arch: str) -> Path:
@@ -101,7 +101,7 @@ def make_assets(arch: str):
 def make_manifest(arch: str) -> Path:
     v = version.__version__.split(".")
     v = (v + ["0"] * 4)[:4]
-    text = (HERE / "AppxManifest.xml").read_text(encoding="utf-8")
+    text = (HERE / "AppxManifest.xml").read_text(encoding="utf-8")  # i18n: ne
     text = text.replace("{ARCH}", APPX_ARCH[arch]).replace("{VERSION}", ".".join(v)).replace("{PUBLISHER}", PUBLISHER)
     out = OUT / arch / "AppxManifest.xml"
     out.write_text(text, encoding="utf-8")
@@ -166,7 +166,7 @@ def self_test(arch: str) -> bool:
                 cmd = log.read_bytes().decode("utf-16-le") if log.exists() else ""
                 good = ("state=0" in root_line and visible and want_first in visible[0]
                         and want_args in cmd and all(n in cmd for n in names))
-            print(f"  {names}: {'OK' if good else 'GREŠKA'}\n    " + text.strip().replace("\n", "\n    "))
+            print(f"  {names}: {'OK' if good else 'GREŠKA'}\n    " + text.strip().replace("\n", "\n    "))  # i18n: ne
             ok = ok and good
         return ok
     finally:
@@ -187,7 +187,7 @@ def main(argv=None) -> int:
         print(f"{arch}: {dll} ({dll.stat().st_size // 1024} KB), msix: {msix or 'nije pravljen (nema sertifikata)'}")
         if a.test:
             ok = self_test(arch) and ok
-    print("OK" if ok else "GREŠKA")
+    print("OK" if ok else "GREŠKA")  # i18n: ne
     return 0 if ok else 1
 
 

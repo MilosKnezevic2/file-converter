@@ -18,6 +18,11 @@ winrt-Windows.Storage.Streams
 winrt-Windows.Globalization
 winrt-Windows.Foundation
 winrt-Windows.Foundation.Collections
+# PP-OCR (najbolji kvalitet prepoznavanja skenova; modeli: py -I -X utf8 konverter\ocr_models.py)
+# bez njih aplikacija koristi Windows OCR
+onnxruntime
+numpy
+scipy
 # 0.5.0 jer novije verzije ne rade sa Pythonom za Windows ARM64
 tkinterdnd2==0.5.0
 # Opciono: ikonica u system tray-u za --pozadina (bez njega se prozor samo minimizuje)
