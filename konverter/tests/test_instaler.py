@@ -328,6 +328,7 @@ def ocr_selftest(target: Path, pdf: Path, env: dict):
     assert all(w in words for w in ("Artikal", "Jabuke", "Cena", "1.234,50", "99,90")), words  # helv nema „š“
     applog = Path(env["APPDATA"]) / "Konverter" / "logs" / "konverter.log"
     logged = applog.read_text(encoding="utf-8", errors="replace") if applog.exists() else ""
+    assert "OCR mehanizam: PP-OCR" in logged, logged[-3000:]          # ne tiho Windows OCR
     assert "PP-OCR nije" not in logged and "OCR strane" not in logged, logged[-3000:]
     out.unlink()
     print("  OCR u instaliranoj aplikaciji (PP-OCR, sken → izmenjivi PowerPoint): OK")

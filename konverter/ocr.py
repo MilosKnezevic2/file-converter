@@ -92,10 +92,19 @@ def _paddle_ok() -> bool:
         import onnxruntime  # noqa: F401
         from scipy import ndimage  # noqa: F401   (zapakovana aplikacija: proveri da je sve tu)
 
-        return ocr_models.available()
-    except Exception:
-        return False
+        if ocr_models.available():
+            return True
+        reason = f"nema modela u {ocr_models.model_dir()}"
+    except Exception as e:
+        reason = f"{type(e).__name__}: {e}"
+    global _PADDLE_WARNED
+    if not _PADDLE_WARNED:                 # jednom po pokretanju: zašto radi samo Windows OCR
+        _PADDLE_WARNED = True
+        log.warning("PP-OCR nije dostupan (%s); koristi se Windows OCR", reason)
+    return False
 
+
+_PADDLE_WARNED = False
 
 PADDLE_LANGS = [("sr-Latn", "srpski (latinica)"), ("sr-Cyrl", "српски (ћирилица)"), ("en", "English"),
                 ("de", "Deutsch"), ("hr", "hrvatski"), ("bs", "bosanski"), ("sl", "slovenščina"),  # i18n: ne
@@ -135,7 +144,9 @@ def _engine(lang: str | None):
         try:
             import ocr_engine
 
-            return ocr_engine.Engine(lang)
+            engine = ocr_engine.Engine(lang)
+            log.info("OCR mehanizam: PP-OCR (%s)", lang or "auto")
+            return engine
         except Exception:
             log.exception("PP-OCR nije mogao da se pokrene; koristim Windows OCR")
     return _windows_engine(lang)

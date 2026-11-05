@@ -49,11 +49,11 @@ OPTIONAL_IMPORTS = ["_pillow_heif", "pystray._win32", "scipy.ndimage"]  # scipy:
 # ne koristi nijedna konverzija (PDF → Excel je PyMuPDF). ssl ostaje (updater, https).
 EXCLUDE = ["win32ui", "pywin", "win32uiole", "dde", "win32trace",
            "lxml.objectify", "lxml.html", "lxml.isoschematron", "lxml.cssselect",
-           "tkinter.test", "pydoc", "doctest", "lib2to3", "xmlrpc", "pdb",
+           "tkinter.test", "doctest", "lib2to3", "xmlrpc", "pdb",
            "pdfplumber", "pdfminer", "cryptography", "charset_normalizer",
            # pymupdf_layout (ako je instaliran) bez svojih resursa ruši find_tables
            "pymupdf_layout", "pymupdf4llm"]
-# unittest ostaje: numpy.testing ga uvozi preko scipy.ndimage (PP-OCR)
+# unittest i pydoc ostaju: scipy (PP-OCR) ih uvozi preko numpy.testing i scipy._lib
 # Tcl vremenske zone i poruke, Tk slike i demo-i, Tcl kodne strane koje aplikacija ne koristi
 PRUNE = ["_tcl_data/tzdata", "_tcl_data/msgs", "_tk_data/images", "_tk_data/demos", "pymupdf/mupdf-devel"]
 KEEP_ENC = {"utf-8.enc", "ascii.enc", "unicode.enc", "iso8859-1.enc", "iso8859-2.enc", "iso8859-5.enc",
