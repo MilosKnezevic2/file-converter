@@ -1,0 +1,4 @@
+LIBRARY KonverterMeni
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

@@ -1,0 +1,37 @@
+Konverter fajlova — licence korišćenih biblioteka i modela
+==========================================================
+
+Aplikacija koristi sledeće biblioteke otvorenog koda (verzije su u requirements.txt).
+
+VAŽNO — PyMuPDF (MuPDF)
+  Licenca: GNU AGPL v3 ili komercijalna licenca (Artifex Software).
+  Lična upotreba je u redu. Ako se aplikacija deli drugima ili prodaje, AGPL traži da se uz nju
+  ponudi i ceo izvorni kod pod AGPL licencom. Za zatvorenu (komercijalnu) distribuciju treba
+  kupiti komercijalnu licencu od Artifex-a (https://artifex.com/licensing) ili PyMuPDF zameniti
+  bibliotekom sa slobodnijom licencom (npr. pypdfium2 + sopstveni kod za analizu strane), što je
+  veliki posao jer PyMuPDF koristi većina konverzija.
+
+Ostale biblioteke (dozvoljavaju i komercijalnu upotrebu, uz navođenje licence):
+  pypdfium2 / PDFium ........ Apache 2.0 / BSD-3
+  python-pptx ............... MIT
+  openpyxl .................. MIT
+  Pillow .................... MIT-CMU (HPND)
+  pillow-heif / libheif ..... BSD-3 / LGPL-3 (libheif kao dinamička biblioteka)
+  fontTools ................. MIT
+  lxml / libxml2 ............ BSD-3 / MIT
+  pywin32 ................... PSF
+  winrt (Windows OCR) ....... MIT
+  tkinterdnd2 / tkdnd ....... MIT / BSD
+  onnxruntime ............... MIT
+  numpy / scipy ............. BSD-3
+  scikit-image .............. BSD-3
+  Python .................... PSF
+
+Modeli za prepoznavanje (OCR, raspored strane, tabele, formule):
+  PaddleOCR PP-OCRv5 (ONNX) ......... Apache 2.0
+  Modeli rasporeda/tabela (PP-Structure, SLANet) ... Apache 2.0
+  (tačan spisak i izvori modela su u fascikli „modeli“, fajl izvori.txt)
+
+Fontovi iz PDF-a: aplikacija ugrađuje u Word/PowerPoint samo slova koja već postoje u PDF-u, i
+samo u taj jedan dokument; ne instalira fontove u Windows. Za fontove čija licenca to ne dozvoljava
+isključi „Originalni fontovi iz PDF-a“ u Podešavanja → Konverzija.

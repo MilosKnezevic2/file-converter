@@ -905,6 +905,8 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "koloni KVALITET; desni klik → „Kontrola kvaliteta…“ prikazuje razlike po stranama.":
         "PDF → Word, PowerPoint and Excel: the result is compared with the original (text, placement, look). "
         "The score is in the QUALITY column; right-click → “Quality check…” shows the differences per page.",
+    "Instaler za ažuriranje nije potpisan istim izdavačem kao aplikacija i neće biti pokrenut.":
+        "The update installer is not signed by the same publisher as the app and will not be run.",
     "Izgled:": "Layout:",
     "Tok teksta": "Flowing text",
     "Slajdovi (PowerPoint, Keynote) dobijaju verni izgled, a ostali dokumenti tok teksta sa pasusima. "

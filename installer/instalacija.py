@@ -68,6 +68,7 @@ class Info:
     reg_key: str = ""
     settings_dir: str = ""
     menu: bool = False
+    modern_menu: bool = False             # moderni meni Windows 11 (sparse paket KonverterFajlova.Meni)
 
     @classmethod
     def load(cls, folder: Path) -> Info | None:
@@ -219,6 +220,56 @@ def close_running(folder: Path, wait: float = 10.0) -> int:
             _k32.WaitForSingleObject(h, 5000)
             _k32.CloseHandle(h)
     return len(pids)
+
+
+MODERN_PACKAGE = "KonverterFajlova.Meni"
+
+
+def developer_mode() -> bool:
+    """„Režim za programere“ u Windows-u: dozvoljava registraciju nepotpisanog paketa iz fascikle."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock") as k:
+            return winreg.QueryValueEx(k, "AllowDevelopmentWithoutDevLicense")[0] == 1
+    except OSError:
+        return False
+
+
+def _ps(script: str, timeout: float = 120) -> bool:
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                       capture_output=True, text=True, timeout=timeout, creationflags=0x08000000)
+    if r.returncode:
+        log_line = (r.stderr or r.stdout).strip().splitlines()[-1:] or [""]
+        print("powershell:", log_line[0])
+    return r.returncode == 0
+
+
+def register_modern_menu(folder: Path) -> str:
+    """Moderni meni u Explorer-u (Windows 11) preko „sparse“ paketa sa identitetom.
+    Potpisan Meni.msix se instalira uvek; bez potpisa samo u „Režimu za programere“.
+    Vraća "ok" | "nema-dozvole" (nema potpisa ni režima) | "nema-fajlova" | "greska"."""
+    q = lambda p: str(p).replace("'", "''")  # noqa: E731
+    msix, manifest = folder / "Meni.msix", folder / "AppxManifest.xml"
+    if not (folder / "KonverterMeni.dll").exists() or not manifest.exists():
+        return "nema-fajlova"
+    try:
+        if msix.exists():
+            ok = _ps(f"Add-AppxPackage -Path '{q(msix)}' -ExternalLocation '{q(folder)}' -ForceUpdateFromAnyVersion")
+        elif developer_mode():
+            ok = _ps(f"Add-AppxPackage -Register '{q(manifest)}' -ExternalLocation '{q(folder)}' -ForceUpdateFromAnyVersion")
+        else:
+            return "nema-dozvole"
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    return "ok" if ok else "greska"
+
+
+def unregister_modern_menu():
+    try:
+        _ps(f"Get-AppxPackage -Name '{MODERN_PACKAGE}' | Remove-AppxPackage")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def _run_app(exe: Path, arg: str):
@@ -519,6 +570,7 @@ def install(payload: Path, opts: Options, progress=None, before_close=None) -> I
             info.menu = True
         except Exception:
             info.menu = False  # aplikacija radi i bez stavke u meniju
+        info.modern_menu = register_modern_menu(target) == "ok"   # Windows 11; klasični meni ostaje
         info.save(target)
     report(1.0, t("Gotovo."))
     return info
@@ -572,6 +624,8 @@ def uninstall(folder: Path, delete_settings: bool = False, progress=None) -> Inf
             _run_app(exe, "--odjavi-meni")
         except Exception:
             pass  # deinstalacija ide dalje i bez toga
+    if getattr(info, "modern_menu", False):
+        unregister_modern_menu()
     remove_autostart(folder)
     report(0.35, t("Brišem fajlove…"))
     me = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else None

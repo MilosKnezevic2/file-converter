@@ -21,6 +21,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -205,8 +206,10 @@ def parse_manifest(data: dict, current: str = __version__) -> UpdateInfo:
     try:
         version = str(data["version"]).strip()
         parse_version(version)
-        url = check_url(str(data["url"]))
-        sha = str(data["sha256"]).strip().lower()
+        # posebni instaleri po arhitekturi: "url_x64"/"sha256_x64", "url_arm64"/"sha256_arm64"
+        arch = current_arch()
+        url = check_url(str(data.get(f"url_{arch}") or data["url"]))
+        sha = str(data.get(f"sha256_{arch}") if data.get(f"url_{arch}") else data["sha256"]).strip().lower()
         if not _SHA.match(sha):
             raise ValueError("sha256")  # i18n: ne
         min_version = data.get("min_version") or None
@@ -377,6 +380,41 @@ def cleanup_downloads(keep: Path | None = None):
 
 # ---------------------------------------------------------------- instalacija
 
+def current_arch() -> str:
+    """arm64 ili x64: za koju arhitekturu je napravljena ova aplikacija."""
+    import sysconfig
+
+    return "arm64" if sysconfig.get_platform().endswith("arm64") else "x64"
+
+
+def authenticode(path: Path) -> tuple[str, str]:
+    """(stanje, izdavač) Authenticode potpisa: ("Valid", "CN=…") ili ("NotSigned", "")."""
+    lit = str(path).replace("'", "''")
+    script = (f"$s = Get-AuthenticodeSignature -LiteralPath '{lit}'; "
+              "Write-Output ($s.Status.ToString() + '|' + $(if ($s.SignerCertificate) {$s.SignerCertificate.Subject} else {''}))")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                             capture_output=True, text=True, timeout=30, creationflags=0x08000000).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return "Unknown", ""
+    status, _, subject = out.partition("|")
+    return status or "Unknown", subject
+
+
+def check_signature(installer: Path, app_exe: Path | None = None):
+    """Potpisana aplikacija prima samo instaler potpisan istim izdavačem (pored SHA-256).
+    Nepotpisana (razvojna) verzija proverava samo SHA-256."""
+    app_exe = app_exe or (Path(sys.executable) if getattr(sys, "frozen", False) else None)
+    if app_exe is None:
+        return
+    status, subject = authenticode(app_exe)
+    if status != "Valid":
+        return
+    st2, subj2 = authenticode(installer)
+    if st2 != "Valid" or subj2 != subject:
+        raise UpdateError(t("Instaler za ažuriranje nije potpisan istim izdavačem kao aplikacija i neće biti pokrenut."))
+
+
 def install_log() -> Path:
     return download_dir() / "setup-dnevnik.txt"
 
@@ -396,6 +434,7 @@ def install(path: Path, sha256: str | None = None, quit_app=None, runner=None):
     if sha256 and sha256_of(path) != sha256.lower():
         _remove(path)
         raise UpdateError(t("Preuzeti fajl nije ispravan (SHA-256 se ne poklapa) i obrisan je."))
+    check_signature(path)
     cmd = install_command(path)
     install_log().parent.mkdir(parents=True, exist_ok=True)
     try:

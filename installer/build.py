@@ -9,6 +9,9 @@ sa ugrađenim paket.zip. Radi u %TEMP%\\kf_build (kratka putanja zbog MAX_PATH).
 from __future__ import annotations
 
 import argparse
+import os
+import subprocess
+import sysconfig
 import importlib.util
 import json
 import re
@@ -24,7 +27,10 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "konverter"
 INST = ROOT / "installer"
 DIST = ROOT / "dist"
-WORK = Path(tempfile.gettempdir()) / "kf_build"
+# Arhitektura Python-a koji pravi build: win-arm64 (Snapdragon) ili win-amd64 (Intel/AMD, x64).
+# x64 Python radi i na ARM64 Windows-u (emulacija), pa se obe verzije prave na istom računaru.
+ARCH = "arm64" if sysconfig.get_platform().endswith("arm64") else "x64"
+WORK = Path(tempfile.gettempdir()) / ("kf_build" if ARCH == "arm64" else f"kf_build_{ARCH}")
 ICON = SRC / "ikona.ico"
 
 sys.path.insert(0, str(SRC))
@@ -177,8 +183,55 @@ def make_payload(app_dir: Path, uninstaller: Path, menu: bool) -> Path:
     return payload
 
 
+def add_modern_menu(app_dir: Path):
+    """Moderni meni (Windows 11): x64 DLL, AppxManifest.xml i slike u fasciklu aplikacije."""
+    out = INST / "shellext" / "out" / "x64"
+    if not (out / "KonverterMeni.dll").exists() or (out / "KonverterMeni.dll").stat().st_mtime <             (INST / "shellext" / "KonverterMeni.cpp").stat().st_mtime:
+        r = subprocess.run([sys.executable, "-I", "-X", "utf8", str(INST / "shellext" / "build_shellext.py")])
+        if r.returncode or not (out / "KonverterMeni.dll").exists():
+            print("  moderni meni: DLL nije napravljen (nema MSVC?), preskačem", flush=True)
+            return
+    shutil.copy2(out / "KonverterMeni.dll", app_dir / "KonverterMeni.dll")
+    shutil.copy2(out / "AppxManifest.xml", app_dir / "AppxManifest.xml")
+    shutil.copytree(out / "meni", app_dir / "meni", dirs_exist_ok=True)
+    if (out / "Meni.msix").exists():
+        shutil.copy2(out / "Meni.msix", app_dir / "Meni.msix")
+    print("  moderni meni: dodat" + (" (potpisan paket)" if (out / "Meni.msix").exists() else ""), flush=True)
+
+
 def setup_name() -> str:
-    return f"{version.APP_ID}-setup-{version.__version__}"
+    # ARM64 zadržava dosadašnje ime (ažuriranje ga traži), x64 dobija nastavak
+    return f"{version.APP_ID}-setup-{version.__version__}" + ("" if ARCH == "arm64" else f"-{ARCH}")
+
+
+# ---------------------------------------------------------------------- potpisivanje
+
+def _signtool() -> Path | None:
+    kits = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Windows Kits" / "10" / "bin"
+    found = sorted(kits.glob("10.*/*/signtool.exe")) if kits.exists() else []
+    host = "arm64" if sysconfig.get_platform().endswith("arm64") or os.environ.get("PROCESSOR_ARCHITECTURE") == "ARM64" else "x64"
+    pref = [f for f in found if f.parent.name == host] or found
+    return pref[-1] if pref else None
+
+
+def sign(paths) -> bool:
+    """Authenticode potpis (SHA-256 + vremenski pečat) kad je sertifikat podešen:
+       KF_SIGN_PFX (+ KF_SIGN_PASS) = .pfx fajl, ili KF_SIGN_THUMB = otisak sertifikata u Windows skladištu.
+    Bez sertifikata vraća False (instaler radi, ali ga SmartScreen označava kao nepoznat)."""
+    pfx, thumb = os.environ.get("KF_SIGN_PFX"), os.environ.get("KF_SIGN_THUMB")
+    if not (pfx or thumb):
+        print("  potpis: preskočen (nije podešen KF_SIGN_PFX ni KF_SIGN_THUMB)", flush=True)
+        return False
+    tool = _signtool()
+    if tool is None:
+        print("  potpis: nema signtool.exe (Windows SDK)", flush=True)
+        return False
+    cmd = [str(tool), "sign", "/fd", "sha256", "/tr", os.environ.get("KF_SIGN_TSA", "http://timestamp.digicert.com"),
+           "/td", "sha256", "/d", version.APP_NAME]
+    cmd += ["/f", pfx] + (["/p", os.environ["KF_SIGN_PASS"]] if os.environ.get("KF_SIGN_PASS") else []) if pfx         else ["/sha1", thumb]
+    ok = subprocess.run(cmd + [str(p) for p in paths]).returncode == 0
+    print(f"  potpis: {'OK' if ok else 'NIJE USPEO'} ({len(paths)} fajl.)", flush=True)
+    return ok
 
 
 def build_setup(payload: Path, clean: bool) -> Path:
@@ -200,19 +253,25 @@ def main(argv=None) -> int:
     WORK.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(WORK / "dist", ignore_errors=True)
     menu = menu_supported() if a.meni == "auto" else a.meni == "da"
+    print(f"Arhitektura: {ARCH}", flush=True)
     print(f"Verzija {version.__version__}; moduli: {', '.join(scan_modules())}; meni: {menu}", flush=True)
     print("1/3 aplikacija", flush=True)
     app_dir = build_app(a.clean)
     if not (app_dir / f"{version.APP_NAME}.exe").exists():
         raise SystemExit("Nema exe-a aplikacije posle build-a.")
+    sign([app_dir / f"{version.APP_NAME}.exe"])
+    add_modern_menu(app_dir)
+    shutil.copy2(INST / "LICENCE-TRECIH-STRANA.txt", app_dir / "LICENCE-TRECIH-STRANA.txt")
     print("2/3 deinstalacija", flush=True)
     uninstaller = build_uninstaller(a.clean)
+    sign([uninstaller])
     payload = make_payload(app_dir, uninstaller, menu)
     files = sum(1 for p in app_dir.rglob("*") if p.is_file())
     print(f"  aplikacija: {dir_size(app_dir) / 1e6:.1f} MB, {files} fajlova; paket.zip {payload.stat().st_size / 1e6:.1f} MB",
           flush=True)
     print("3/3 setup", flush=True)
     setup = build_setup(payload, a.clean)
+    sign([setup])
     DIST.mkdir(exist_ok=True)
     out = DIST / setup.name
     shutil.copy2(setup, out)
