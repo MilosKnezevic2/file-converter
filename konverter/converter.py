@@ -651,7 +651,32 @@ def _with_pdf_printer(excel, fn):
 
 # ---------------------------------------------------------------- PDF -> Word
 
+WORD_MAX_PAGE_PT = 22 * 72 - 4     # Word ne otvara PDF sa stranom većom od 22 inča
+
+
+def _fit_for_word(src: Path) -> Path:
+    """Strane veće od onih koje Word prima (npr. Keynote 1920×1080 pt) srazmerno se
+    smanjuju u kopiji pored izvora; manje strane ostaju iste. Vraća putanju za Word."""
+    import pymupdf
+
+    with pymupdf.open(str(src)) as doc:
+        big = max((max(p.rect.width, p.rect.height) for p in doc), default=0)
+        if big <= WORD_MAX_PAGE_PT:
+            return src
+        out = pymupdf.open()
+        for p in doc:
+            f = min(1.0, WORD_MAX_PAGE_PT / max(p.rect.width, p.rect.height))
+            page = out.new_page(width=p.rect.width * f, height=p.rect.height * f)
+            page.show_pdf_page(page.rect, doc, p.number)
+        fitted = src.with_name(src.stem + "_w.pdf")
+        out.save(str(fitted), garbage=3, deflate=True)
+        out.close()
+    log.info("PDF -> Word: strane do %.0f pt smanjene na najviše %.0f pt (granica Worda)", big, WORD_MAX_PAGE_PT)
+    return fitted
+
+
 def pdf_to_word(session: OfficeSession, src: Path, dst: Path):
+    src = _fit_for_word(src)
     word = session.app("Word")
     doc = retry(lambda: word.Documents.Open(
         str(src), ConfirmConversions=False, ReadOnly=True, AddToRecentFiles=False,

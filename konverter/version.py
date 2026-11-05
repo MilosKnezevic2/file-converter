@@ -2,4 +2,4 @@
 
 APP_NAME = "Konverter fajlova"
 APP_ID = "KonverterFajlova"   # ime u registru, %APPDATA% i Start meniju
-__version__ = "1.0.0"
+__version__ = "1.0.1"

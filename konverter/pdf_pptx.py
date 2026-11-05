@@ -29,6 +29,7 @@ EMU = 12700                 # EMU u jednom tipografskom poenu
 MAX_PATHS = 2500            # preko ovoga je strana „mapa/grafika“: vektori idu kao jedna slika
 CROP_DPI = 220
 MAX_CROP_PIXELS = 12_000_000
+BACKGROUND_PIXELS = 4_000_000   # pozadina preko cele strane: dovoljno za ekran, a brže i manje
 NO_STYLE_TABLE = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"  # „No Style, No Grid“
 BASELINE = 0.765            # gde PowerPoint stavlja osnovnu liniju u redu sa tačnim proredom (izmereno)
 
@@ -59,6 +60,10 @@ def convert(src, dst, progress=None, slide_size="auto"):
     prs.slide_width, prs.slide_height = Emu(slide_w), Emu(slide_h)
     blank = prs.slide_layouts[6]
     fonts = _Fonts()
+    try:
+        fonts.calibrate(doc)
+    except Exception:
+        pass                                 # bez kalibracije ostaje zamena po vrsti fonta
     report = Counter()
     notes: list[str] = []
 
@@ -189,9 +194,18 @@ class _PageBuilder:
 
             for seq, (kind, r) in enumerate(log):
                 if kind == "fill-image":
-                    r = pymupdf.Rect(r) & prect
+                    r = pymupdf.Rect(r)
+                    if (r & prect).is_empty:
+                        # Slika iz uzorka (pattern): MuPDF javlja okvir u prostoru uzorka,
+                        # van strane; vidljiva je tamo gde je popunjena putanja (isečak)
+                        add(seq, lambda seq=seq: self._pattern_picture(seq, log))
+                        continue
+                    r = self._image_clip(seq, log, r) & prect
                     if r.width > 0.5 and r.height > 0.5:
-                        add(seq, lambda r=r, seq=seq: self._picture(r, self._image_layer(), seq))
+                        # Potpuno providan isečak: slika je deo uzorka koji je obrisan sa
+                        # vektorima, pa se uzima sa sloja pozadine
+                        add(seq, lambda r=r, seq=seq: self._picture(r, self._image_layer(), seq)
+                            or self._pattern_picture(seq, log))
                 elif kind == "fill-shade":
                     # Preliv boja: često je „beskonačan“ i ograničen tek okvirom za isecanje.
                     # Briše se zajedno sa vektorima, pa se seče sa kopije koja čuva vektore.
@@ -346,6 +360,40 @@ class _PageBuilder:
 
     # ------------------------------------------------------------------ slike
 
+    def _image_clip(self, seq, log, r):
+        """Vidljivi deo slike: pravougaonik slike presečen okvirom za isecanje.
+
+        Česta je jedna velika slika (npr. više ikonica u jednoj) nacrtana više puta, a
+        svaki put se kroz isecanje vidi drugi deo. Okviri u proširenom spisku crteža
+        nemaju redni broj, pa se traže između susednih crteža; slici pripada prvi još
+        neiskorišćen okvir koji leži unutar njenog pravougaonika."""
+        import pymupdf
+
+        if not hasattr(self, "_ext"):
+            try:
+                self._ext = self.page.get_drawings(extended=True)
+            except Exception:
+                self._ext = []
+        if not hasattr(self, "_used_clips"):
+            self._used_clips = set()
+        ext = self._ext
+        before = [i for i, x in enumerate(ext) if x.get("seqno") is not None and x["seqno"] < seq]
+        after = [i for i, x in enumerate(ext) if x.get("seqno") is not None and x["seqno"] > seq]
+        lo = before[-1] if before else -1
+        hi = after[0] if after else len(ext)
+        grown = pymupdf.Rect(r.x0 - 2, r.y0 - 2, r.x1 + 2, r.y1 + 2)
+        for i in range(lo + 1, hi):
+            x = ext[i]
+            sc = x.get("scissor")
+            if x.get("type") != "clip" or not sc or i in self._used_clips:
+                continue
+            sc = pymupdf.Rect(sc)
+            if sc.is_empty or not grown.contains(sc):
+                continue
+            self._used_clips.add(i)
+            return r & sc
+        return r
+
     def _shade_clip(self, seq, log):
         """Okvir za isecanje koji važi za preliv sa rednim brojem seq.
 
@@ -400,24 +448,52 @@ class _PageBuilder:
             p.add_redact_annot(p.rect)
             p.apply_redactions(
                 images=pymupdf.PDF_REDACT_IMAGE_NONE,
-                graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED if remove_vectors
+                graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED if remove_vectors is True
                 else pymupdf.PDF_REDACT_LINE_ART_NONE,
                 text=pymupdf.PDF_REDACT_TEXT_REMOVE,
             )
+            if remove_vectors == "pattern":
+                # Ostaje samo ono što get_drawings ne vidi (popuna uzorkom): svaki prijavljeni
+                # crtež i slika se brišu po svom okviru, a uzorak preko cele strane ostaje
+                for x in p.get_drawings():
+                    r = pymupdf.Rect(x["rect"])
+                    p.add_redact_annot(pymupdf.Rect(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1))
+                for info in p.get_image_info():
+                    r = pymupdf.Rect(info["bbox"]) & p.rect
+                    if not r.is_empty:
+                        p.add_redact_annot(r)
+                p.apply_redactions(
+                    images=pymupdf.PDF_REDACT_IMAGE_REMOVE,
+                    graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                    text=pymupdf.PDF_REDACT_TEXT_NONE,
+                )
             cache[remove_vectors] = (tmp, p)
             self._clean = cache
         return cache[remove_vectors][1]
 
-    def _picture(self, rect, src_page, seq, alpha=True, dpi=CROP_DPI):
+    def _picture(self, rect, src_page, seq, alpha=True, dpi=CROP_DPI, max_pixels=MAX_CROP_PIXELS) -> bool:
+        """Isečak strane kao slika na slajdu. False kad je isečak prazan (potpuno providan)."""
         area_in2 = (rect.width / 72) * (rect.height / 72)
         if area_in2 <= 0:
-            return
-        dpi = int(min(dpi, math.sqrt(MAX_CROP_PIXELS / area_in2)))
+            return False
+        dpi = int(min(dpi, math.sqrt(max_pixels / area_in2)))
         pix = src_page.get_pixmap(clip=rect, dpi=max(dpi, 30), alpha=alpha)
         if alpha and _fully_transparent(pix):
-            return
+            return False
         stream = io.BytesIO(pix.tobytes("png"))
         self.slide.shapes.add_picture(stream, self.X(rect.x0), self.Y(rect.y0), self.L(rect.width), self.L(rect.height))
+        return True
+
+    def _pattern_picture(self, seq, log) -> bool:
+        """Popuna uzorkom (pattern), npr. pozadina slajda iz Keynote-a: isečak sa sloja na
+        kome je ostao samo uzorak. Jednom po strani (MuPDF jednu pločicu može javiti više puta)."""
+        if getattr(self, "_pattern_done", False):
+            return False
+        r = self._shade_clip(seq, log) & self.page.rect
+        if r.width <= 0.5 or r.height <= 0.5:
+            return False
+        self._pattern_done = self._picture(r, self._cleaned("pattern"), seq, max_pixels=BACKGROUND_PIXELS)
+        return self._pattern_done
 
     # ------------------------------------------------------------------ oblici
 
@@ -478,10 +554,7 @@ class _PageBuilder:
             shp.line.width = Emu(max(3175, int(width * self.k)))
             ln = sp.spPr.find(qn("a:ln"))
             _set_alpha(ln.find(qn("a:solidFill")), d.get("stroke_opacity"))
-            dashes = (d.get("dashes") or "").strip()
-            if dashes and not dashes.startswith("[]"):
-                from pptx.enum.dml import MSO_LINE
-                shp.line.dash_style = MSO_LINE.DASH
+            _set_dash(ln, d.get("dashes"), width)
             cap = d.get("lineCap")
             cap = cap[0] if isinstance(cap, (tuple, list)) else cap
             if cap in (1, 2):
@@ -525,9 +598,15 @@ class _PageBuilder:
 
         cx.line.color.rgb = _RGB(_rgb(line["color"]))
         cx.line.width = Emu(max(3175, int(line["width"] * self.k)))
-        if line["dashed"]:
-            cx.line.dash_style = MSO_LINE.DASH
         ln = el.spPr.find(qn("a:ln"))
+        if line["dashed"]:
+            if not _set_dash(ln, d.get("dashes"), line["width"]):
+                cx.line.dash_style = MSO_LINE.DASH
+                ln = el.spPr.find(qn("a:ln"))
+            cap = d.get("lineCap")
+            cap = cap[0] if isinstance(cap, (tuple, list)) else cap
+            if cap in (1, 2):
+                ln.set("cap", "rnd" if cap == 1 else "sq")
         _set_alpha(ln.find(qn("a:solidFill")), line.get("opacity"))
         for end, tag in (("start", "a:headEnd"), ("end", "a:tailEnd")):
             if end in line["heads"]:
@@ -991,21 +1070,42 @@ class _PageBuilder:
         self._runs(p, ln["spans"], ln["dir"])
 
     def _runs(self, p, spans, direction=(1, 0)):
+        from pptx.util import Pt
+
         dx, dy = abs(direction[0]), abs(direction[1])
-        for s in spans:
-            run = p.add_run()
-            run.text = s["text"]
-            family, size, bold, italic = self._apply_font(run.font, s)
-            # Razmak slova tako da reč zauzme tačno onoliko mesta koliko u PDF-u;
-            # inače bi se zamenski font „razvukao“ ili „skupio“ i pomerio ostatak reda.
+        for i, s in enumerate(spans):
             text = s["text"]
             b = s["bbox"]
             length = (b[2] - b[0]) if dy < 0.01 else (b[3] - b[1]) if dx < 0.01 else (b[2] - b[0]) / max(dx, 1e-6)
+            # Praznina do sledećeg dela reda (npr. strelica nabrajanja pa tekst): u PDF-u je
+            # to samo pomeren početak, a u PowerPoint-u postaje razmak iste širine
+            if dy < 0.01 and i + 1 < len(spans) and text and not text[-1].isspace():
+                nxt = spans[i + 1]
+                gap = nxt["bbox"][0] - b[2]
+                if gap > 0.2 * s["size"] and not nxt["text"][:1].isspace():
+                    text += " "
+                    length = nxt["bbox"][0] - b[0]
+            run = p.add_run()
+            run.text = text
+            family, size, bold, italic = self._apply_font(run.font, s)
+            # Razmak slova tako da reč zauzme tačno onoliko mesta koliko u PDF-u;
+            # inače bi se zamenski font „razvukao“ ili „skupio“ i pomerio ostatak reda.
             target = length * self.k / EMU
             actual = self.fonts.width(family, bold, italic, text, size)
             if actual and len(text) > 1 and target > 0:
                 spc = (target - actual) / len(text)
-                spc = max(-0.25 * size, min(0.5 * size, spc))
+                # Jako sužavanje razmakom sudara slova (zamenski font je širi od originala):
+                # razmak se smanjuje najviše za MAX_TIGHTEN, a ostatak ide na veličinu slova
+                if spc < -MAX_TIGHTEN * size and len(text.strip()) > 1:
+                    n = len(text)
+                    f = target / (actual - n * MAX_TIGHTEN * size)
+                    f = max(MIN_SHRINK, min(1.0, f))
+                    if f < 0.995:
+                        size = _pt(size * f)
+                        run.font.size = Pt(size)
+                        actual = self.fonts.width(family, bold, italic, text, size) or actual * f
+                        spc = (target - actual) / n
+                spc = max(-MAX_TIGHTEN * size, min(0.5 * size, spc))
                 if abs(spc) >= 0.01:
                     run.font._rPr.set("spc", str(int(round(spc * 100))))
 
@@ -1015,10 +1115,10 @@ class _PageBuilder:
         name = s.get("font", "")
         flags = s.get("flags", 0)
         low = name.lower()
-        family = self.fonts.family(name, flags)
         size = _pt(s["size"] * self.k / EMU)
         bold = bool(flags & 16) or "bold" in low or "black" in low or "heavy" in low
         italic = bool(flags & 2) or "italic" in low or "oblique" in low
+        family = self.fonts.family(name, flags, bold)
         font.name = family
         font.size = Pt(size)
         font.bold, font.italic = bold, italic
@@ -1029,11 +1129,55 @@ class _PageBuilder:
 # ====================================================================== pomoćne
 
 MIN_PT = 1.0                # najmanja veličina slova u PowerPoint-u
+MAX_TIGHTEN = 0.03         # najviše toliko (deo veličine slova) se sme smanjiti razmak slova
+MIN_SHRINK = 0.75           # slova se smanjuju najviše do 75 % kad zamenski font ne staje
 
 
 def _pt(size: float) -> float:
     """Veličina slova za PowerPoint: na desetinu poena (sz je u stotim delovima poena)."""
     return max(MIN_PT, round(size, 1))
+
+
+def _set_dash(ln, dashes, width) -> bool:
+    """Isprekidana linija iz PDF-a („[ 0.004 12 ] 0.5 d“) kao a:custDash: dužine crtica i
+    razmaka u hiljaditim delovima procenta debljine linije. Crtica dužine 0 sa zaobljenim
+    krajem je tačka, kao u PDF-u. False kad linija nije isprekidana ili zapis nije jasan."""
+    from lxml import etree
+    from pptx.oxml.ns import qn
+
+    text = (dashes or "").strip()
+    m = re.match(r"\[\s*([^\]]*)\]", text)
+    if not m or ln is None:
+        return False
+    try:
+        nums = [float(v) for v in m.group(1).split()]
+    except ValueError:
+        return False
+    if not nums or all(v <= 0 for v in nums):
+        return False
+    if len(nums) % 2:
+        nums = nums * 2
+    w = max(float(width or 0), 0.1)
+    for tag in ("a:prstDash", "a:custDash"):
+        for old in ln.findall(qn(tag)):
+            ln.remove(old)
+    cust = etree.SubElement(ln, qn("a:custDash"))
+    for on, off in zip(nums[0::2], nums[1::2]):
+        ds = etree.SubElement(cust, qn("a:ds"))
+        ds.set("d", str(max(1, int(round(on / w * 100000)))))
+        ds.set("sp", str(max(1, int(round(off / w * 100000)))))
+    # redosled u a:ln: popuna, pa crtice, pa spoj i vrhovi strelica
+    ln.remove(cust)
+    fill = None
+    for tag in ("a:noFill", "a:solidFill", "a:gradFill", "a:pattFill"):
+        fill = ln.find(qn(tag))
+        if fill is not None:
+            break
+    if fill is not None:
+        fill.addnext(cust)
+    else:
+        ln.insert(0, cust)
+    return True
 
 
 def _RGB(hex6):
@@ -1340,20 +1484,38 @@ _RIBBI = {"regular", "bold", "italic", "oblique", "normal", "roman"}
 # Vrsta nepoznatog fonta po imenu. MuPDF-ova zastavica „serif“ (4) nije pouzdana: imaju je i
 # Aptos i NimbusSans, pa bi svaki nepoznat sans font postao Cambria.
 _SERIF_HINT = re.compile(r"serif|times|roman|georgia|garamond|cambria|palatino|bookman|baskerville|bodoni|"
-                         r"century|minion|constantia|didot|merriweather|tiro|antiqua|caslon|charter|cheltenham", re.I)
+                         r"century|minion|constantia|didot|merriweather|tiro|antiqua|caslon|charter|cheltenham|"
+                         r"oldstyle|iowan|hoefler|sabon|plantin|bembo|janson|utopia|lora|playfair", re.I)
 _SANS_HINT = re.compile(r"sans|grotesk|gothic|helvet|arial|aptos|calibri|segoe|verdana|tahoma|roboto|lato|"
                         r"inter|frutiger|univers|myriad|futura|gill|franklin|trebuchet|corbel|candara|nimbussan", re.I)
 
 # Standardni PDF fontovi i njihovi Windows parnjaci sa istim širinama slova
 _ALIASES = {"helvetica": "Arial", "helv": "Arial", "arial": "Arial", "times": "Times New Roman",
             "timesroman": "Times New Roman", "tiro": "Times New Roman", "courier": "Courier New",
-            "cour": "Courier New", "symbol": "Symbol", "zapfdingbats": "Wingdings",
+            "cour": "Courier New", "symbol": "Symbol", "zapfdingbats": "Segoe UI Symbol", "zapfdingbatsitc": "Segoe UI Symbol",
+            "dingbats": "Segoe UI Symbol",
             "nimbussans": "Arial", "nimbussansl": "Arial", "liberationsans": "Arial", "arimo": "Arial",
             "nimbusroman": "Times New Roman", "nimbusromno9l": "Times New Roman", "liberationserif": "Times New Roman",
             "tinos": "Times New Roman", "nimbusmono": "Courier New", "nimbusmonops": "Courier New",
             "liberationmono": "Courier New", "cousine": "Courier New"}
 _FALLBACK = {"serif": ("Cambria", "Georgia", "Times New Roman"), "mono": ("Consolas", "Courier New"),
              "sans": ("Calibri", "Arial", "Segoe UI")}
+# Kandidati za font koji nije instaliran: bira se onaj čija je širina najbliža originalu
+# (uski „DIN Condensed“ -> Arial Narrow, a ne Calibri sa slovima nagurana jedno na drugo)
+_WIDTH_CANDIDATES = {
+    "sans": ("Calibri", "Arial", "Segoe UI", "Aptos", "Verdana", "Tahoma", "Trebuchet MS",
+             "Century Gothic", "Avenir Next LT Pro", "Aptos Narrow", "Arial Narrow", "Arial Nova Cond",
+             "Gill Sans Nova Cond", "Tw Cen MT Condensed", "Franklin Gothic Medium Cond",
+             "Franklin Gothic Demi Cond"),
+    "serif": ("Cambria", "Georgia", "Times New Roman", "Book Antiqua", "Bodoni MT Condensed"),
+    "mono": ("Consolas", "Courier New", "Cascadia Mono", "Lucida Console"),
+}
+_CONDENSED_HINT = re.compile(r"cond|narrow|compress|compact", re.I)
+
+
+def _is_bold(name: str, flags: int) -> bool:
+    low = name.lower()
+    return bool(flags & 16) or "bold" in low or "black" in low or "heavy" in low
 
 
 def _norm(name: str) -> str:
@@ -1369,6 +1531,8 @@ class _Fonts:
     def __init__(self):
         self.families: dict[str, str] = {}
         self.files: dict[tuple[str, bool, bool], str] = {}
+        self.chosen: dict[str, str] = {}     # neinstaliran font -> zamena po širini (calibrate)
+        self.cloud: set[str] = set()         # porodice samo iz Office oblaka (malim slovima)
         self._measure_cache: dict = {}
         self._load_registry()
         self._load_cloud()
@@ -1401,13 +1565,15 @@ class _Fonts:
                 path = value if os.path.isabs(value) else os.path.join(windir, value)
                 name = re.sub(r"\s*\((TrueType|OpenType|All res)\)\s*$", "", name, flags=re.I)
                 first = name.split("&")[0].strip()
-                bold = bool(re.search(r"\b(bold|black|heavy)\b", first, re.I))
-                italic = bool(re.search(r"\b(italic|oblique)\b", first, re.I))
+                bold = bool(re.search(r"\b(bold|black|heavy|fett)\b", first, re.I))
+                italic = bool(re.search(r"\b(italic|oblique|kursiv)\b", first, re.I))
                 # Skidaju se samo Bold/Italic/Regular: „Times New Roman“, „Arial Narrow“ i
-                # „Segoe UI Light“ su imena porodica
+                # „Segoe UI Light“ su imena porodica. Lokalizovani Office upisuje i nemačka
+                # imena stilova („Arial Narrow Fett Kursiv“)
                 fam = first
                 while True:
-                    stripped = re.sub(r"\s+(bold|italic|oblique|regular)$", "", fam, flags=re.I).strip()
+                    stripped = re.sub(r"\s+(bold|italic|oblique|regular|fett|kursiv|standard)$", "",
+                                      fam, flags=re.I).strip()
                     if stripped == fam:
                         break
                     fam = stripped
@@ -1435,12 +1601,15 @@ class _Fonts:
             extra = [w for w in words if w.lower() not in _RIBBI]
             fam = f"{family} {' '.join(extra)}" if extra else family
             low = [w.lower() for w in words]
+            if _norm(fam) not in self.families:
+                self.cloud.add(fam.lower())
             self._add(fam, "bold" in low, "italic" in low or "oblique" in low, path)
 
-    def family(self, pdf_name: str, flags: int) -> str:
+    def installed(self, pdf_name: str) -> str | None:
         """„ABCDEF+TimesNewRomanPS-BoldMT“ -> „Times New Roman“. Ime se skraćuje korak po
         korak (bez stila, pa bez reči stila), a staje se na prvom instaliranom fontu, pa
-        „Aptos Narrow“ i „Aptos Display“ ostaju svoje porodice, a ne „Aptos“."""
+        „Aptos Narrow“ i „Aptos Display“ ostaju svoje porodice, a ne „Aptos“. None kad
+        font (ni njegov standardni parnjak) nije instaliran."""
         name = pdf_name.split("+", 1)[-1].strip()
         cands = [name]
         for part in re.split(r"[,-]", name)[:1]:
@@ -1459,18 +1628,122 @@ class _Fonts:
                 return self.families[key]
             if key in _ALIASES and _norm(_ALIASES[key]) in self.families:
                 return _ALIASES[key]
-        if flags & 8 or re.search(r"mono|courier|consol|code", name, re.I):
-            kind = "mono"
-        elif _SANS_HINT.search(name):
-            kind = "sans"
-        elif _SERIF_HINT.search(name):
-            kind = "serif"
-        else:
-            kind = "sans"
+        return None
+
+    def family(self, pdf_name: str, flags: int, bold: bool | None = None) -> str:
+        """Instaliran font iz PDF-a, a ako ga nema, zamena (po širini, vidi calibrate).
+        Podebljan i običan tekst mogu dobiti različitu zamenu (nema svaki font Bold)."""
+        found = self.installed(pdf_name)
+        if found:
+            return found
+        name = pdf_name.split("+", 1)[-1].strip()
+        if bold is None:
+            bold = _is_bold(name, flags)
+        chosen = self.chosen.get(self._fallback_key(pdf_name) + ("|b" if bold else ""))
+        if chosen:
+            return chosen
+        kind = self._kind(name, flags)
+        if kind == "sans" and _CONDENSED_HINT.search(name):
+            for cand in ("Arial Narrow", "Aptos Narrow"):
+                if _norm(cand) in self.families:
+                    return self.families[_norm(cand)]
         for cand in _FALLBACK[kind]:
             if _norm(cand) in self.families:
                 return self.families[_norm(cand)]
         return "Arial"
+
+    @staticmethod
+    def _kind(name: str, flags: int) -> str:
+        if flags & 8 or re.search(r"mono|courier|consol|code|menlo", name, re.I):
+            return "mono"
+        if _SANS_HINT.search(name):
+            return "sans"
+        if _SERIF_HINT.search(name):
+            return "serif"
+        return "sans"
+
+    @staticmethod
+    def _fallback_key(pdf_name: str) -> str:
+        """„ABCDEF+DINCondensed-Bold“ -> „dincondensed“: svi stilovi jedne porodice dele zamenu."""
+        name = pdf_name.split("+", 1)[-1].strip()
+        return _norm(re.split(r"[,-]", name)[0])
+
+    def calibrate(self, doc, max_pages: int = 40, max_samples: int = 400):
+        """Za svaki neinstaliran font iz PDF-a izabere instaliran font najsličnije širine.
+
+        Meri se vodoravni tekst sa prvih strana: ukupna širina u PDF-u naspram iste
+        reči u kandidatu. Podrazumevani zamenski font ima malu prednost, da se ne bi
+        menjao zbog razlike od par procenata."""
+        samples: dict[str, list] = {}
+        names: dict[str, tuple[str, int]] = {}
+        for page in list(doc)[:max_pages]:
+            try:
+                blocks = page.get_text("dict")["blocks"]
+            except Exception:
+                continue
+            for b in blocks:
+                for ln in b.get("lines", []):
+                    if abs(ln.get("dir", (1, 0))[1]) > 0.01:
+                        continue
+                    for s in ln["spans"]:
+                        text = s["text"].strip()
+                        if len(text) < 3 or s["size"] <= 0:
+                            continue
+                        if self.installed(s["font"]):
+                            continue
+                        flags = s["flags"]
+                        low = s["font"].lower()
+                        bold = _is_bold(low, flags)
+                        italic = bool(flags & 2) or "italic" in low or "oblique" in low
+                        key = self._fallback_key(s["font"]) + ("|b" if bold else "")
+                        lst = samples.setdefault(key, [])
+                        if len(lst) >= max_samples:
+                            continue
+                        names.setdefault(key, (s["font"], s["flags"]))
+                        # širina samo vidljivog dela (bez razmaka na krajevima)
+                        width = s["bbox"][2] - s["bbox"][0]
+                        lead = len(s["text"]) - len(s["text"].lstrip())
+                        trail = len(s["text"]) - len(s["text"].rstrip())
+                        if lead or trail:
+                            width *= len(text) / max(1, len(s["text"]))
+                        lst.append((text, width, s["size"], bold, italic))
+        for key, lst in samples.items():
+            name, flags = names[key]
+            kind = self._kind(name, flags)
+            default = self.family(name, flags)      # self.chosen još nema ovaj ključ
+            base_key = key.split("|")[0]
+            target = sum(w for _, w, _, _, _ in lst)
+            if target <= 0:
+                continue
+            bold_share = sum(1 for *_, bold, _ in lst if bold) / len(lst)
+            best, best_err = None, None
+            for cand in _WIDTH_CANDIDATES[kind]:
+                fam = self.families.get(_norm(cand))
+                if not fam:
+                    continue
+                total = 0.0
+                for text, _, size, bold, italic in lst:
+                    w = self.width(fam, bold, italic, text, size)
+                    if w is None:
+                        total = None
+                        break
+                    total += w
+                if not total:
+                    continue
+                err = abs(math.log(total / target))
+                if fam == default:
+                    err -= 0.03                  # bez jasnog razloga ostaje uobičajena zamena
+                if base_key[:6] == _norm(fam)[:6]:
+                    err -= 0.08                  # „AvenirNext“ -> „Avenir Next LT Pro“
+                if key.endswith("|b") and fam.lower() in self.cloud and fam.lower() != "aptos":
+                    continue                     # PowerPoint ih pri izvozu ne podebljava
+                if bold_share and (fam.lower(), True, False) not in self.files:
+                    # PowerPoint bi podebljao veštački: deblja i šira slova koja se sudaraju
+                    err += 0.10 * bold_share
+                if best_err is None or err < best_err:
+                    best, best_err = fam, err
+            if best:
+                self.chosen[key] = best
 
     def width(self, family: str, bold: bool, italic: bool, text: str, size: float) -> float | None:
         """Širina teksta u poenima u datom fontu, ili None ako fajl fonta nije poznat."""
