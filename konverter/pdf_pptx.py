@@ -406,8 +406,8 @@ class _PageBuilder:
             centered = tr[0] < cx < tr[2] and abs(cx - (tr[0] + tr[2]) / 2) <= max(2.0, 0.08 * (box[2] - box[0]))
             if "center" in al and centered:
                 align = "center"
-            elif (box[2] - box[0]) * (box[3] - box[1]) > 4 * max(mb.width * mb.height, 1.0):
-                continue                  # veliki pravougaonik (pozadina) nije „kartica“ za ovaj tekst
+            elif (box[2] - box[0]) * (box[3] - box[1]) > 0.33 * self.page.rect.width * self.page.rect.height:
+                continue                  # pozadina preko trećine strane nije „kartica“ za ovaj tekst
             elif "left" in al and mb.x0 >= tr[0] - 1 and mb.x1 <= tr[2] + 1:
                 align = "left"            # levo poravnat tekst u obliku (npr. nabrajanje u kartici)
             elif "right" in al and mb.x0 >= tr[0] - 1 and mb.x1 <= tr[2] + 1:

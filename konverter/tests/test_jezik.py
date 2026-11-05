@@ -506,7 +506,8 @@ def test_integration_copy():
     assert en["lang"] == ["Same as system", "Srpski", "English"] and en["lang_value"] == "en", en
     assert sr["lang"] == ["Kao sistem", "Srpski", "English"] and sr["lang_value"] == "sr", sr
     assert en["skipped"] == "Skipped 1 unsupported file." and sr["skipped"] == "Preskočen je 1 nepodržan fajl."
-    assert en["row"][1:] == ["PDF  →  Excel", "all", "Waiting"] and sr["row"][3] == "Čeka", (en["row"], sr["row"])
+    # poslednja kolona je KVALITET (prazna dok konverzija nije gotova)
+    assert en["row"][1:4] == ["PDF  →  Excel", "all", "Waiting"] and sr["row"][3] == "Čeka", (en["row"], sr["row"])
     assert en["go2"] == "Convert"
     assert en["restart_same"] == 0 and en["restart_other"] == 1, en                     # isti jezik: bez restarta
     assert sr["restart_same"] == 0 and sr["restart_other"] == 1, sr

@@ -208,8 +208,8 @@ def main():
         app._clear()
         app.segment.select("images")
         assert app.ctx.winfo_manager() and app.img_box.winfo_manager() and not app.excel_box.winfo_manager()
-        app.segment.select("docx")
-        assert not app.ctx.winfo_manager()
+        app.segment.select("docx")   # Word ima red „Izgled“: Automatski / Tok teksta / Verni izgled
+        assert app.ctx.winfo_manager() and app.word_box.winfo_manager() and not app.img_box.winfo_manager()
         app.segment.select("xlsx")
         assert app.excel_box.winfo_manager() and not app.img_box.winfo_manager()
         app.excel_seg.select("one")
