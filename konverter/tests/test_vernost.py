@@ -187,6 +187,7 @@ def main():
 
     _test_original_fonts()
     _test_word()
+    _test_quality()
     if not os.environ.get("KF_KEEP"):
         shutil.rmtree(WORK, ignore_errors=True)
     print("OK")
@@ -397,6 +398,68 @@ def _test_word():
                  for sp in ln["spans"] if "Originalni" in sp["text"]}
     assert fonts and all(f.startswith("___WRD_EMBED") for f in fonts), fonts
     print("  kroz Word: verni izgled na mestu (< 1 pt), tok teksta u ugrađenom originalnom fontu")
+
+
+def _test_quality():
+    """Kontrola kvaliteta: poređenje, oznake, mapa razlika, Excel bez Office-a, batch događaj."""
+    import queue
+    import threading
+    from dataclasses import dataclass
+
+    import batch_runner
+    import converter as cv
+    import quality
+
+    src = WORK / "font.pdf"
+    # 1) isti PDF sa samim sobom: 100 %, bez napomena; drugi PDF: nedostaje tekst
+    rep = quality.compare(src, src, same_layout=True)
+    assert rep["score"] == 100 and not quality.flagged(rep), rep
+    other = WORK / "drugi.pdf"
+    d = pymupdf.open()
+    d.new_page(width=960, height=540).insert_text((60, 100), "Sasvim drugi tekst", fontsize=40)
+    d.save(str(other))
+    bad = quality.compare(src, other, same_layout=True)
+    assert bad["score"] < quality.OK and quality.level(bad) == "bad" and quality.flagged(bad), bad
+    imgs = quality.diff_images(src, other, 1, width=300)
+    assert imgs and imgs[0].size == imgs[2].size
+    print("  kontrola: isti 100 %, drugi", bad["score"], "% (označen), mapa razlika: OK")
+
+    # 2) Excel: brojevi iz PDF tabele u ćelijama (bez Office-a)
+    tab = WORK / "tabela.pdf"
+    d = pymupdf.open()
+    pg = d.new_page(width=595, height=842)
+    rows = [("Proizvod", "Kolicina", "Cena"), ("Jabuka", "12", "1.234,50"), ("Kruska", "7", "99,90")]
+    for r, row in enumerate(rows):
+        for c, val in enumerate(row):
+            x0, y0 = 60 + c * 140, 100 + r * 30
+            pg.draw_rect(pymupdf.Rect(x0, y0, x0 + 140, y0 + 30), color=(0, 0, 0), width=0.8)
+            pg.insert_text((x0 + 6, y0 + 20), val, fontsize=11)
+    d.save(str(tab))
+    xlsx = cv.convert(None, tab, cv.EXCEL, out_dir=WORK)
+    xr = quality.assess(tab, xlsx, cv.EXCEL)
+    assert xr and xr["score"] >= 95, xr
+    print("  kontrola Excel:", xr["score"], "%")
+
+    # 3) batch_runner šalje („quality“, stavka, izveštaj) pre „done“
+    @dataclass
+    class It:
+        path: Path
+        target: str
+        pages: str = ""
+
+    ev = queue.Queue()
+    out_dir = WORK / "qa"
+    out_dir.mkdir(exist_ok=True)
+    opts = batch_runner.Options(out_dir=out_dir, quality=True, mode="thread", convert_kwargs={"opts": None})
+    batch_runner.run([It(tab, cv.EXCEL)], opts, ev.put, threading.Event())
+    kinds = []
+    while not ev.empty():
+        e = ev.get()
+        kinds.append(e[0])
+        if e[0] == "quality":
+            assert e[2]["score"] >= 95
+    assert "quality" in kinds and kinds.index("quality") < kinds.index("done"), kinds
+    print("  batch: događaj kontrole pre „done“: OK")
 
 
 if __name__ == "__main__":

@@ -75,6 +75,7 @@ class Item:
     started: float | None = None    # početak konverzije, za trajanje u istoriji
     out_dir: Path | None = None     # samo za praćenje fascikli: izlaz iz pravila
     watch_target: str | None = None  # cilj iz pravila praćenja; None = fajl nije iz praćenja
+    quality: dict | None = None     # izveštaj kontrole kvaliteta (quality.assess)
 
 
 class _PasswordPrompt:
@@ -316,16 +317,18 @@ class App:
                         arrowcolor=C["muted"], lightcolor=trough, darkcolor=trough)
 
         # Mala početna visina: lista dobija sav preostali prostor, a dugmad ispod ostaju vidljiva
-        self.tree = ttk.Treeview(card, columns=("file", "conv", "pages", "status"), show="headings",
+        self.tree = ttk.Treeview(card, columns=("file", "conv", "pages", "status", "quality"), show="headings",
                                  style="K.Treeview", selectmode="extended", height=3)
         self.tree.heading("file", text=t("FAJL"), anchor="w")
         self.tree.heading("conv", text=t("KONVERZIJA"), anchor="w")
         self.tree.heading("pages", text=t("STRANE"), anchor="w")
         self.tree.heading("status", text=t("STATUS"), anchor="w")
+        self.tree.heading("quality", text=t("KVALITET"), anchor="w")
         self.tree.column("file", width=px(190), minwidth=px(80), anchor="w")
         self.tree.column("conv", width=px(140), minwidth=px(90), anchor="w", stretch=False)
         self.tree.column("pages", width=px(64), minwidth=px(50), anchor="w", stretch=False)
         self.tree.column("status", width=px(220), minwidth=px(80), anchor="w")
+        self.tree.column("quality", width=px(78), minwidth=px(60), anchor="w", stretch=False)
         self.tree.tag_configure("done", foreground=C["ok"])
         self.tree.tag_configure("error", foreground=C["err"])
         self.tree.tag_configure("working", foreground=C["work"])
@@ -590,13 +593,31 @@ class App:
             "skipped": t("Preskočeno — {name} već postoji", name=it.message) if it.message else t("Preskočeno"),
         }[it.status]
         pages = "—" if cv.kind_of(it.path) == cv.IMAGE else (it.pages or t("sve"))
-        return (it.path.name, conv, pages, status)
+        return (it.path.name, conv, pages, status, self._quality_label(it))
+
+    @staticmethod
+    def _quality_label(it: Item) -> str:
+        if it.status != "done" or not it.quality:
+            return ""
+        import quality
+
+        mark = {"good": "", "ok": "▲ ", "bad": "⚠ "}[quality.level(it.quality)]
+        return mark + quality.label(it.quality)
+
+    def _show_quality(self, it: Item | None = None):
+        it = it or self._item_by_iid(self.tree.focus() or (self.tree.selection() or ("",))[0])
+        if it is None or not it.quality or not it.result:
+            return
+        import quality_ui
+
+        quality_ui.open_report(self.root, it.path, it.result, it.quality)
 
     def _update_row(self, it: Item):
         self.tree.item(it.iid, values=self._row(it), tags=(it.status,))
 
     def _reset(self, it: Item):
         it.status, it.result, it.message, it.trace = "waiting", None, "", ""
+        it.quality = None
         self._update_row(it)
 
     def _set_setting(self, key: str, value):
@@ -796,6 +817,8 @@ class App:
         if error_dialog.add_error_items(m, it, self.root):
             m.add_separator()
         m.add_command(label=t("Pregled"), accelerator=t("Razmak"), command=self._preview_selected)
+        if it.quality and it.result and it.status == "done":
+            m.add_command(label=t("Kontrola kvaliteta…"), command=lambda: self._show_quality(it))
         m.add_command(label=t("Otvori fajl"), accelerator="Enter", command=self._open_selected)
         m.add_command(label=t("Prikaži u fascikli"), command=self._open_folder)
         m.add_separator()
@@ -1143,6 +1166,8 @@ class App:
             "excel_one_sheet": excel_mode == "one",
             "slide_size": s.get("powerpoint_slide_size", cv.SLIDE_SIZE_AUTO),
             "pptx_fonts": bool(s.get("powerpoint_originalni_fontovi", True)),
+            # i u convert_kwargs, da batch_runner zna da PowerPoint ide kroz Office
+            "quality_check": bool(s.get("kontrola_kvaliteta", True)),
             "word_mode": s.get("word_mode", cv.WORD_AUTO) if s.get("word_mode") in cv.WORD_MODES else cv.WORD_AUTO,
             "pptx_refine": bool(s.get("powerpoint_provera_polozaja", True)),
             "opts": self.out_opts,
@@ -1170,7 +1195,8 @@ class App:
             workers = max(0, int(s.get("brzina_procesi", 0)))
         except (TypeError, ValueError):
             workers = 0
-        return batch_runner.Options(out_dir=out_dir, ppt_mode=self.ppt_mode, convert_kwargs=kwargs,
+        quality_on = bool(kwargs.pop("quality_check", True))
+        return batch_runner.Options(out_dir=out_dir, ppt_mode=self.ppt_mode, convert_kwargs=kwargs, quality=quality_on,
                                     item_kwargs=item_kwargs, event_kwargs={"ocr_progress": "ocr"}, post=post,
                                     workers=workers, prepare=self._prepare_excel if excel_mode == "pick" else None)
 
@@ -1282,6 +1308,8 @@ class App:
             it.message = ocr_ui.progress_text(ev[2], ev[3])
         elif kind == "pick":
             self._pick_tables(ev)
+        elif kind == "quality":
+            it.quality = ev[2]
         elif kind == "done":
             it.status, it.result, it.message = "done", ev[2], ""
             self.last_result = ev[2]
@@ -1334,6 +1362,8 @@ class App:
         extra = {"strane": it.pages} if it.pages else {}
         if it.watch_target:
             extra["pracenje"] = True
+        if it.quality and status == history.DONE:
+            extra["kvalitet"] = it.quality.get("score")
         history.record(it.path, it.target, status, result=result,
                        mode=self.ppt_mode if it.target == cv.PPT else None,
                        duration=round(time.time() - it.started, 2) if it.started else None, error=error, **extra)
@@ -1403,6 +1433,12 @@ class App:
             self.tray.stop()
             self.tray = None
         preview.close_all()
+        try:
+            import quality
+
+            quality.cleanup()
+        except Exception:
+            pass
         single_instance.close()   # i pre ponovnog pokretanja (jezik): novi proces ne sme da prosledi ovom
         self.root.destroy()
 

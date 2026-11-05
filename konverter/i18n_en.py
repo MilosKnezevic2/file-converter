@@ -873,6 +873,38 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
         "Fonts embedded in the PDF are embedded in PowerPoint and Word too, so text looks like the original even on a "
         "computer without those fonts. The PDF holds only the letters used in the document: PowerPoint writes "
         "a new letter that is missing in another font.",
+    # ------------------------------------------------------------ kontrola kvaliteta
+    "KVALITET": "QUALITY",
+    "Kontrola kvaliteta…": "Quality check…",
+    "Strana nedostaje u rezultatu.": "The page is missing in the result.",
+    "Nedostaje tekst ({p} %): {words}": "Missing text ({p} %): {words}",
+    "Tekst pomeren: {p} % delova je dalje od 1 pt (najviše {d} pt).":
+        "Text moved: {p} % of pieces are more than 1 pt off (at most {d} pt).",
+    "Izgled se razlikuje ({p} % sličnosti).": "The look differs ({p} % similar).",
+    "Brojevi iz PDF-a kojih nema u tabeli ({p} %): {nums}": "Numbers from the PDF missing in the table ({p} %): {nums}",
+    "Ocena: {s} %": "Score: {s} %",
+    "tekst preneto {p} %": "text carried over {p} %",
+    "na mestu {p} %": "in place {p} %",
+    "izgled {p} %": "look {p} %",
+    "Kontrola kvaliteta — {name}": "Quality check — {name}",
+    "Sve strane su u redu.": "All pages are fine.",
+    "Strana sa napomenom: {n}. Izaberi stranu da vidiš razlike.": "Pages with a note: {n}. Select a page to see the differences.",
+    "(Tok teksta: raspored se ne poredi, samo da li je sav tekst prenet.)":
+        "(Flowing text: the layout is not compared, only whether all text was carried over.)",
+    "OCENA": "SCORE",
+    "NAPOMENA": "NOTE",
+    "ceo dokument": "whole document",
+    "u redu": "fine",
+    "Za ovaj cilj nema poređenja izgleda.": "There is no visual comparison for this target.",
+    "Pripremam stranu {n}…": "Preparing page {n}…",
+    "Strana ne postoji u rezultatu.": "The page does not exist in the result.",
+    "Original": "Original",
+    "Razlike": "Differences",
+    "Kontrola kvaliteta posle konverzije": "Quality check after converting",
+    "PDF → Word, PowerPoint i Excel: rezultat se uporedi sa originalom (tekst, položaj, izgled). Ocena je u "
+    "koloni KVALITET; desni klik → „Kontrola kvaliteta…“ prikazuje razlike po stranama.":
+        "PDF → Word, PowerPoint and Excel: the result is compared with the original (text, placement, look). "
+        "The score is in the QUALITY column; right-click → “Quality check…” shows the differences per page.",
     "Izgled:": "Layout:",
     "Tok teksta": "Flowing text",
     "Slajdovi (PowerPoint, Keynote) dobijaju verni izgled, a ostali dokumenti tok teksta sa pasusima. "

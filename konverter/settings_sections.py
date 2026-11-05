@@ -60,6 +60,11 @@ class ConversionSection(tk.Frame):
         _note(self, t("Fontovi ugrađeni u PDF ugrađuju se i u PowerPoint i Word, pa tekst izgleda kao u originalu "
                       "i na računaru koji te fontove nema. U PDF-u su samo slova koja se u dokumentu pojavljuju: "
                       "novo slovo koga nema PowerPoint piše drugim fontom.")).pack(fill="x", pady=(px(4), 0))
+        self.quality = tk.BooleanVar(value=bool(settings.get("kontrola_kvaliteta", True)))
+        _check(self, t("Kontrola kvaliteta posle konverzije"), self.quality).pack(fill="x", pady=(px(10), 0))
+        _note(self, t("PDF → Word, PowerPoint i Excel: rezultat se uporedi sa originalom (tekst, položaj, izgled). "
+                      "Ocena je u koloni KVALITET; desni klik → „Kontrola kvaliteta…“ prikazuje razlike po stranama.")
+              ).pack(fill="x", pady=(px(4), 0))
         self.refine = tk.BooleanVar(value=bool(settings.get("powerpoint_provera_polozaja", True)))
         _check(self, t("Proveri položaj teksta kroz Office"), self.refine).pack(fill="x", pady=(px(10), 0))
         _note(self, t("PDF → PowerPoint i PDF → Word (verni izgled): posle konverzije PowerPoint ili Word iscrta "
@@ -91,6 +96,7 @@ class ConversionSection(tk.Frame):
         settings["powerpoint_slide_size"] = self.size.value
         settings["powerpoint_originalni_fontovi"] = bool(self.orig_fonts.get())
         settings["powerpoint_provera_polozaja"] = bool(self.refine.get())
+        settings["kontrola_kvaliteta"] = bool(self.quality.get())
         settings["brzina_procesi"] = int(self.workers.value)
         settings["brzina_topli_proces"] = bool(self.warm.get())
 

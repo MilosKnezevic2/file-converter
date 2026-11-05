@@ -65,6 +65,7 @@ class Options:
     workers: int = 0                         # 0 = automatski
     mode: str = AUTO                         # auto | process | thread (thread = sve redom, kao ranije)
     needs_office: Callable | None = None     # item -> bool; podrazumevano needs_office()
+    quality: bool = False                    # kontrola kvaliteta posle konverzije (quality.py)
 
 
 # Word dobija „Microsoft Print to PDF“ kao štampač svoje instance u converter.OfficeSession.app()
@@ -342,7 +343,26 @@ class _Runner:
         if needs_office(it):
             return True
         return (it.target == cv.PPT and self.o.ppt_mode != cv.PPT_IMAGES
-                and bool(self.o.convert_kwargs.get("pptx_refine")) and cv.kind_of(it.path) == cv.PDF)
+                and (bool(self.o.convert_kwargs.get("pptx_refine")) or self.o.quality)
+                and cv.kind_of(it.path) == cv.PDF)
+
+    def _quality(self, it, dst, session):
+        """Kontrola kvaliteta rezultata: događaj („quality“, stavka, izveštaj)."""
+        if not self.o.quality or self.cancel.is_set():
+            return
+        try:
+            import quality
+
+            if not quality.applies(it.path, it.target):
+                return
+            if it.target != cv.EXCEL and session is None:
+                return
+            mode = self.kwargs.get(id(it), {}).get("word_mode") or self.o.convert_kwargs.get("word_mode")
+            rep = quality.assess(it.path, dst, it.target, session, mode=mode)
+            if rep:
+                self._event("quality", it, rep)
+        except Exception:
+            log.exception("Kontrola kvaliteta nije uspela: %s", dst)
 
     # ------------------------------------------------------------ glavna petlja
 
@@ -483,6 +503,7 @@ class _Runner:
                                   **self._call_kwargs(it, cancelled)))
                     if self.o.post:
                         dst = Path(self.o.post(dst, progress=progress) or dst)
+                    self._quality(it, dst, session)
                     self._end(it, "done", dst)
                 except oo.Skipped as e:
                     self._end(it, "skipped", str(e))
@@ -587,6 +608,8 @@ class _Runner:
             if e is None:
                 if self.reserved is not None:
                     self.reserved.add(Path(f.result()))
+                if self.state.get(id(it)) == "start":
+                    self._quality(it, Path(f.result()), None)
                 self._process_end(it, "done", Path(f.result()))
             elif isinstance(e, _Cancelled) or self.cancel.is_set():
                 self._process_end(it, "cancelled")
