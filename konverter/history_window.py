@@ -81,6 +81,8 @@ def conv_label(rec: dict) -> str:
     text = f"{_label(rec.get('source_kind'))}  →  {_label(rec.get('target'))}"
     if rec.get("target") == "pptx" and rec.get("mode") == "images":
         text += "  " + t("(slike)")
+    elif rec.get("target") == "pptx" and rec.get("mode") == "exact":
+        text += "  " + t("(verni izgled)")
     return text
 
 

@@ -55,6 +55,17 @@ class ConversionSection(tk.Frame):
         self.size_note.pack(fill="x", pady=(px(4), 0))
         self._size_hint()
 
+        self.orig_fonts = tk.BooleanVar(value=bool(settings.get("powerpoint_originalni_fontovi", True)))
+        _check(self, t("Originalni fontovi iz PDF-a"), self.orig_fonts).pack(fill="x", pady=(px(12), 0))
+        _note(self, t("Fontovi ugrađeni u PDF ugrađuju se i u PowerPoint, pa tekst izgleda kao u originalu i na "
+                      "računaru koji te fontove nema. U PDF-u su samo slova koja se u dokumentu pojavljuju: "
+                      "novo slovo koga nema PowerPoint piše drugim fontom.")).pack(fill="x", pady=(px(4), 0))
+        self.refine = tk.BooleanVar(value=bool(settings.get("powerpoint_provera_polozaja", True)))
+        _check(self, t("Proveri položaj teksta kroz PowerPoint"), self.refine).pack(fill="x", pady=(px(10), 0))
+        _note(self, t("Posle konverzije PowerPoint iscrta slajdove, a svaki red teksta se pomeri tačno na mesto iz "
+                      "PDF-a. Sporije (PowerPoint mora biti instaliran), ali najverniji raspored.")).pack(
+            fill="x", pady=(px(4), 0))
+
         try:
             workers = str(max(0, int(settings.get("brzina_procesi", 0))))
         except (TypeError, ValueError):
@@ -77,6 +88,8 @@ class ConversionSection(tk.Frame):
 
     def collect(self, settings: dict):
         settings["powerpoint_slide_size"] = self.size.value
+        settings["powerpoint_originalni_fontovi"] = bool(self.orig_fonts.get())
+        settings["powerpoint_provera_polozaja"] = bool(self.refine.get())
         settings["brzina_procesi"] = int(self.workers.value)
         settings["brzina_topli_proces"] = bool(self.warm.get())
 

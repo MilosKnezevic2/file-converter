@@ -27,9 +27,14 @@ from i18n import t
 
 EMU = 12700                 # EMU u jednom tipografskom poenu
 MAX_PATHS = 2500            # preko ovoga je strana „mapa/grafika“: vektori idu kao jedna slika
+MODE_EDITABLE = "editable"  # oblici, slike, tabele i tekst kao zasebni izmenjivi elementi
+MODE_EXACT = "exact"        # „Verni izgled“: strana bez teksta kao slika, tekst izmenjiv iznad nje
 CROP_DPI = 220
 MAX_CROP_PIXELS = 12_000_000
-BACKGROUND_PIXELS = 4_000_000   # pozadina preko cele strane: dovoljno za ekran, a brže i manje
+BACKGROUND_PIXELS = 4_000_000
+EXACT_PIXELS = 8_000_000        # „Verni izgled“: pozadina strane, oštra i na velikom ekranu
+JPEG_QUALITY = 90
+SUBSCRIPT_SCALE = 1.5           # PowerPoint indeks/eksponent crta na 2/3 zadate veličine   # pozadina preko cele strane: dovoljno za ekran, a brže i manje
 NO_STYLE_TABLE = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}"  # „No Style, No Grid“
 BASELINE = 0.765            # gde PowerPoint stavlja osnovnu liniju u redu sa tačnim proredom (izmereno)
 
@@ -39,9 +44,16 @@ SLIDE_SIZES = {"16:9": (960, 540), "4:3": (720, 540), "A4": (841.89, 595.28)}
 SLIDE_SIZE_CHOICES = ("auto", "first") + tuple(SLIDE_SIZES)
 
 
-def convert(src, dst, progress=None, slide_size="auto"):
+def convert(src, dst, progress=None, slide_size="auto", embed_fonts=True, mode=None, export_pdf=None):
     """PDF -> .pptx. Vraća izveštaj: koliko je čega prepoznato i zašto neki
-    grafikoni nisu pretvoreni (lista „notes“)."""
+    grafikoni nisu pretvoreni (lista „notes“).
+
+    embed_fonts: originalni fontovi iz PDF-a se ugrađuju u .pptx (pdf_fonts), pa tekst
+    izgleda kao u originalu i na računaru bez tih fontova.
+    mode: MODE_EDITABLE (oblici, slike, tabele i tekst kao zasebni elementi) ili
+    MODE_EXACT (strana bez teksta kao tačna slika u pozadini, tekst izmenjiv iznad nje).
+    export_pdf(pptx, pdf): izvoz kroz PowerPoint; kad je dat, položaj svakog reda teksta se
+    proveri u PowerPoint-ovom rasporedu i okviri se pomere tačno na mesto iz PDF-a."""
     import pymupdf
     from pptx import Presentation
     from pptx.util import Emu
@@ -60,25 +72,56 @@ def convert(src, dst, progress=None, slide_size="auto"):
     prs.slide_width, prs.slide_height = Emu(slide_w), Emu(slide_h)
     blank = prs.slide_layouts[6]
     fonts = _Fonts()
+    if embed_fonts:
+        try:
+            fonts.load_embedded(doc)
+        except Exception:
+            pass                             # bez ugrađenih fontova ostaje zamena po širini
     try:
         fonts.calibrate(doc)
     except Exception:
         pass                                 # bez kalibracije ostaje zamena po vrsti fonta
     report = Counter()
     notes: list[str] = []
+    expect: list[dict] = []
 
     for i, page in enumerate(doc):
         slide = prs.slides.add_slide(blank)
         scale = min(slide_w / (page.rect.width * EMU), slide_h / (page.rect.height * EMU))
         off_x = (slide_w - page.rect.width * EMU * scale) / 2
         off_y = (slide_h - page.rect.height * EMU * scale) / 2
-        builder = _PageBuilder(doc, page, slide, scale, off_x, off_y, fonts)
+        builder = _PageBuilder(doc, page, slide, scale, off_x, off_y, fonts, exact=(mode == MODE_EXACT))
         builder.build()
+        for e in builder.expect:
+            e["slide"] = i
+        expect += builder.expect
         report.update(builder.stats)
         notes += [f"Strana {i + 1}: {n}" for n in builder.notes]  # i18n: ne (samo dnevnik)
         if progress:
             progress(i + 1, len(doc))
     prs.save(str(dst))
+    used = [fonts.faces[k] for k in sorted(fonts.used_faces)]
+    if used:
+        try:
+            import pdf_fonts
+
+            pdf_fonts.embed_into_pptx(dst, used)
+            report["embedded_fonts"] = len(used)
+        except Exception:
+            try:
+                from applog import log
+                log.exception("Ugrađivanje fontova u .pptx nije uspelo")
+            except Exception:
+                pass
+    if export_pdf is not None and expect:
+        try:
+            report["refined"] = refine_positions(dst, expect, export_pdf, slide_w)
+        except Exception:
+            try:
+                from applog import log
+                log.exception("Provera položaja teksta kroz PowerPoint nije uspela")
+            except Exception:
+                pass
     if notes:
         try:
             from applog import log
@@ -112,8 +155,9 @@ def slide_size_for(doc, mode="auto") -> tuple[float, float]:
 # ====================================================================== strana
 
 class _PageBuilder:
-    def __init__(self, doc, page, slide, scale, off_x, off_y, fonts):
+    def __init__(self, doc, page, slide, scale, off_x, off_y, fonts, exact=False):
         self.doc, self.page, self.slide = doc, page, slide
+        self.exact = exact
         self.k = scale * EMU
         self.ox, self.oy = off_x, off_y
         self.fonts = fonts
@@ -125,6 +169,9 @@ class _PageBuilder:
         self.pending = []       # (cxnSp element, kraj, id(crtež), indeks tačke)
         self.stats = Counter()
         self.notes: list[str] = []
+        self.expect: list[dict] = []   # gde prvi red svakog text box-a mora da završi (za proveru)
+        self._gaps: list = []          # razmaci posle strelica u text box-u koji se upravo pravi
+        self._para = 0                 # redni broj pasusa u tom text box-u
 
     # --- koordinate (PDF poeni -> EMU na slajdu)
     def X(self, v): return int(round(self.ox + v * self.k))
@@ -155,15 +202,19 @@ class _PageBuilder:
         def add(seq, fn):
             elements.append((seq, len(elements), fn))
 
-        dense = len(drawings) > MAX_PATHS
+        dense = self.exact or len(drawings) > MAX_PATHS
         tables = [] if dense else self._find_tables()
         used_drawings: set[int] = set()
         used_spans: set[int] = set()
 
         if dense:
-            # Mapa, tehnički crtež ili grafikon sa hiljadama linija: vektori i slike kao
-            # jedna slika u pozadini, tekst iznad ostaje izmenjiv.
-            add(-1, lambda: self._picture(prect, self._text_free(), -1, alpha=False))
+            # Mapa, tehnički crtež ili grafikon sa hiljadama linija (ili režim „Verni
+            # izgled“): vektori i slike kao jedna slika u pozadini, tekst iznad ostaje izmenjiv.
+            if self.exact:
+                add(-1, lambda: self._picture(prect, self._text_free(), -1, alpha=False,
+                                              max_pixels=EXACT_PIXELS, fmt="jpeg"))
+            else:
+                add(-1, lambda: self._picture(prect, self._text_free(), -1, alpha=False))
         else:
             for tab in tables:
                 box = tab["bbox"]
@@ -471,7 +522,8 @@ class _PageBuilder:
             self._clean = cache
         return cache[remove_vectors][1]
 
-    def _picture(self, rect, src_page, seq, alpha=True, dpi=CROP_DPI, max_pixels=MAX_CROP_PIXELS) -> bool:
+    def _picture(self, rect, src_page, seq, alpha=True, dpi=CROP_DPI, max_pixels=MAX_CROP_PIXELS,
+                 fmt="png") -> bool:
         """Isečak strane kao slika na slajdu. False kad je isečak prazan (potpuno providan)."""
         area_in2 = (rect.width / 72) * (rect.height / 72)
         if area_in2 <= 0:
@@ -480,7 +532,10 @@ class _PageBuilder:
         pix = src_page.get_pixmap(clip=rect, dpi=max(dpi, 30), alpha=alpha)
         if alpha and _fully_transparent(pix):
             return False
-        stream = io.BytesIO(pix.tobytes("png"))
+        if fmt == "jpeg" and not alpha:
+            stream = io.BytesIO(pix.tobytes("jpeg", jpg_quality=JPEG_QUALITY))
+        else:
+            stream = io.BytesIO(pix.tobytes("png"))
         self.slide.shapes.add_picture(stream, self.X(rect.x0), self.Y(rect.y0), self.L(rect.width), self.L(rect.height))
         return True
 
@@ -880,6 +935,7 @@ class _PageBuilder:
         pp_align = {"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER, "right": PP_ALIGN.RIGHT}[align]
         for i, ln in enumerate(lines):
             p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+            self._para = i
             p.alignment = pp_align
             p.line_spacing = Pt(spacing * self.k / EMU)
             p.space_before = p.space_after = Pt(0)
@@ -902,7 +958,15 @@ class _PageBuilder:
         tf = tb.text_frame
         tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
         tf.vertical_anchor = MSO_ANCHOR.TOP
+        self._gaps = []
         self._paragraphs(tf, lines, lay["align"], lay["spacing"])
+        first = lines[0]
+        text = "".join(sp["text"] for sp in first["spans"])
+        ref = max(first["spans"], key=lambda sp: sp["size"])
+        self.expect.append({"id": tb.shape_id, "text": text, "base": self.Y(ref["origin"][1]),
+                            "x": self.X(first["spans"][0]["origin"][0]), "size": first["size"] * self.k,
+                            "gaps": self._gaps})
+        self._gaps = []
 
     def _shape_text(self, shp, group, tr):
         """Tekst u obliku: unutrašnje margine se biraju tako da tekst ostane tačno
@@ -1073,25 +1137,48 @@ class _PageBuilder:
         from pptx.util import Pt
 
         dx, dy = abs(direction[0]), abs(direction[1])
+        ref = max(spans, key=lambda sp: sp["size"]) if spans else None
         for i, s in enumerate(spans):
+            anchor = None
+            if i > 0 and dy < 0.01 and "origin" in s and p.runs:
+                prev = p.runs[-1]
+                anchor = {"para": self._para, "run": len(p.runs) - 1, "n": max(1, len(prev.text)),
+                          "text": s["text"], "x": self.X(s["origin"][0]), "y": self.Y(s["origin"][1])}
+                self._gaps.append(anchor)
             text = s["text"]
             b = s["bbox"]
             length = (b[2] - b[0]) if dy < 0.01 else (b[3] - b[1]) if dx < 0.01 else (b[2] - b[0]) / max(dx, 1e-6)
             # Praznina do sledećeg dela reda (npr. strelica nabrajanja pa tekst): u PDF-u je
-            # to samo pomeren početak, a u PowerPoint-u postaje razmak iste širine
+            # to samo pomeren početak, a u PowerPoint-u postaje razmak tačne širine
+            gap_after = None
             if dy < 0.01 and i + 1 < len(spans) and text and not text[-1].isspace():
                 nxt = spans[i + 1]
                 gap = nxt["bbox"][0] - b[2]
                 if gap > 0.2 * s["size"] and not nxt["text"][:1].isspace():
-                    text += " "
-                    length = nxt["bbox"][0] - b[0]
+                    gap_after = (gap, nxt)
             run = p.add_run()
             run.text = text
             family, size, bold, italic = self._apply_font(run.font, s)
+            lead = len(text) - len(text.lstrip())
+            if anchor is not None and lead:
+                # provera meri prvo slovo, pa i očekivani početak preskače vodeće razmake
+                w = self.fonts.width(family, bold, italic, text[:lead], size)
+                anchor["x"] += int(round((w if w is not None else 0.25 * size * lead) * EMU))
+            # Indeks (V_N) ili eksponent: deo reda sa spuštenom/podignutom osnovnom linijom
+            if dy < 0.01 and ref is not None and s is not ref and "origin" in s and "origin" in ref:
+                shift = ref["origin"][1] - s["origin"][1]          # > 0: iznad, < 0: ispod
+                if abs(shift) > 0.08 * s["size"] and s["size"] < ref["size"] * 0.95:
+                    # PowerPoint deo sa pomerenom osnovnom linijom sam smanji na 2/3 (izmereno):
+                    # zadaje se 1,5× veći, pa iscrtan bude tačno originalne veličine
+                    shown = _pt(size * SUBSCRIPT_SCALE)
+                    run.font.size = Pt(shown)
+                    shift_pt = shift * self.k / EMU
+                    run.font._rPr.set("baseline", str(int(round(shift_pt / shown * 100000))))
             # Razmak slova tako da reč zauzme tačno onoliko mesta koliko u PDF-u;
             # inače bi se zamenski font „razvukao“ ili „skupio“ i pomerio ostatak reda.
             target = length * self.k / EMU
             actual = self.fonts.width(family, bold, italic, text, size)
+            drawn = actual if actual else target          # širina ovog dela u PowerPoint-u
             if actual and len(text) > 1 and target > 0:
                 spc = (target - actual) / len(text)
                 # Jako sužavanje razmakom sudara slova (zamenski font je širi od originala):
@@ -1108,6 +1195,17 @@ class _PageBuilder:
                 spc = max(-MAX_TIGHTEN * size, min(0.5 * size, spc))
                 if abs(spc) >= 0.01:
                     run.font._rPr.set("spc", str(int(round(spc * 100))))
+                    drawn = actual + spc * len(text)
+            if gap_after is not None:
+                gap, nxt = gap_after
+                sp_run = p.add_run()
+                sp_run.text = " "
+                fam2, size2, bold2, italic2 = self._apply_font(sp_run.font, {**nxt, "text": " "})
+                w = self.fonts.width(fam2, bold2, italic2, " ", size2) or 0.25 * size2
+                # do početka sledećeg dela, računato od mesta gde se ovaj stvarno završava
+                extra = (nxt["bbox"][0] - b[0]) * self.k / EMU - drawn - w
+                if abs(extra) >= 0.01:
+                    sp_run.font._rPr.set("spc", str(int(round(extra * 100))))
 
     def _apply_font(self, font, s):
         from pptx.util import Pt
@@ -1118,7 +1216,11 @@ class _PageBuilder:
         size = _pt(s["size"] * self.k / EMU)
         bold = bool(flags & 16) or "bold" in low or "black" in low or "heavy" in low
         italic = bool(flags & 2) or "italic" in low or "oblique" in low
-        family = self.fonts.family(name, flags, bold)
+        face = self.fonts.face_for(name, s.get("text", ""))
+        if face is not None:
+            family, bold, italic = face.family, face.bold, face.italic
+        else:
+            family = self.fonts.family(name, flags, bold)
         font.name = family
         font.size = Pt(size)
         font.bold, font.italic = bold, italic
@@ -1533,6 +1635,8 @@ class _Fonts:
         self.files: dict[tuple[str, bool, bool], str] = {}
         self.chosen: dict[str, str] = {}     # neinstaliran font -> zamena po širini (calibrate)
         self.cloud: set[str] = set()         # porodice samo iz Office oblaka (malim slovima)
+        self.faces: dict = {}                # (porodica, bold, italic) -> pdf_fonts.EmbeddedFace
+        self.used_faces: set = set()         # ključevi iz faces koji su stvarno upotrebljeni
         self._measure_cache: dict = {}
         self._load_registry()
         self._load_cloud()
@@ -1689,7 +1793,7 @@ class _Fonts:
                         text = s["text"].strip()
                         if len(text) < 3 or s["size"] <= 0:
                             continue
-                        if self.installed(s["font"]):
+                        if self.installed(s["font"]) or (self.faces and self._has_face(s["font"])):
                             continue
                         flags = s["flags"]
                         low = s["font"].lower()
@@ -1745,9 +1849,39 @@ class _Fonts:
             if best:
                 self.chosen[key] = best
 
+    def load_embedded(self, doc):
+        """Originalni fontovi iz PDF-a (samo oni koji nisu instalirani)."""
+        import pdf_fonts
+
+        self.faces = pdf_fonts.collect(doc, skip=lambda n: bool(self.installed(n)))
+
+    def face_for(self, pdf_name: str, text: str):
+        """Ugrađeni original za font iz PDF-a, ako postoji i ima sva slova iz teksta."""
+        if not self.faces or not pdf_name:
+            return None
+        import pdf_fonts
+
+        key = pdf_fonts.split_name(pdf_name)
+        face = self.faces.get(key)
+        if face is None or not face.covers(text):
+            return None
+        self.used_faces.add(key)
+        return face
+
+    def _has_face(self, pdf_name: str) -> bool:
+        import pdf_fonts
+
+        return pdf_fonts.split_name(pdf_name) in self.faces
+
     def width(self, family: str, bold: bool, italic: bool, text: str, size: float) -> float | None:
         """Širina teksta u poenima u datom fontu, ili None ako fajl fonta nije poznat."""
         from PIL import ImageFont
+
+        face = self.faces.get((family, bold, italic)) if self.faces else None
+        if face is not None:
+            w = face.width(text, size)
+            if w is not None:
+                return w
 
         fam = family.lower()
         path = (self.files.get((fam, bold, italic)) or self.files.get((fam, bold, False))
@@ -1764,3 +1898,110 @@ class _Fonts:
         if not font:
             return None
         return font.getlength(text) * size / 200
+
+
+# ====================================================================== provera kroz PowerPoint
+
+def refine_positions(path, expect, export_pdf, slide_w_emu) -> int:
+    """Izvoz .pptx-a kroz PowerPoint, merenje gde je prvi red svakog text box-a stvarno
+    završio i pomeranje okvira za tu razliku. PowerPoint stavlja osnovnu liniju zavisno od
+    fonta, proreda i zaokruživanja, pa je merenje pouzdanije od svake formule.
+    Vraća broj pomerenih okvira."""
+    import os
+    import tempfile
+
+    import pymupdf
+    from pptx import Presentation
+
+    fd, tmp_pdf = tempfile.mkstemp(suffix=".pdf", prefix="kf_ref_")
+    os.close(fd)
+    try:
+        export_pdf(path, tmp_pdf)
+        rendered = pymupdf.open(tmp_pdf)
+        prs = Presentation(str(path))
+        moved = 0
+        by_slide: dict[int, list] = {}
+        for e in expect:
+            by_slide.setdefault(e["slide"], []).append(e)
+        for idx, items in by_slide.items():
+            if idx >= len(rendered) or idx >= len(prs.slides):
+                continue
+            page = rendered[idx]
+            k = page.rect.width * EMU / slide_w_emu          # poeni izvoza po poenu slajda
+            lines = []
+            spans_at = []                                       # (tekst, x, y) svakog dela reda
+            for b in page.get_text("rawdict")["blocks"]:
+                for ln in b.get("lines", []):
+                    if abs(ln["dir"][1]) > 0.01 or not ln["spans"]:
+                        continue
+                    for sp in ln["spans"]:
+                        # početak dela = prvi znak koji nije razmak (PowerPoint razmak spaja sa rečju)
+                        chars = [c for c in sp.get("chars", []) if not c["c"].isspace()]
+                        if chars:
+                            spans_at.append(("".join(c["c"] for c in chars), chars[0]["origin"][0] / k * EMU,
+                                             chars[0]["origin"][1] / k * EMU))
+                    txt = "".join(c["c"] for sp in ln["spans"] for c in sp.get("chars", []))
+                    big = max(ln["spans"], key=lambda sp: sp["size"])
+                    lines.append((_norm_text(txt), big["origin"][1] / k * EMU,
+                                  ln["spans"][0]["origin"][0] / k * EMU))
+            shapes = {sh.shape_id: sh for sh in prs.slides[idx].shapes}
+            for e in items:
+                sh = shapes.get(e["id"])
+                want = _norm_text(e["text"])[:12]
+                if sh is None or len(want) < 2:
+                    continue
+                cands = [ln for ln in lines if ln[0].startswith(want) or (len(ln[0]) >= 2 and want.startswith(ln[0][:12]))]
+                dy = 0.0
+                if cands:
+                    got = min(cands, key=lambda ln: abs(ln[1] - e["base"]) + abs(ln[2] - e["x"]))
+                    ddy = got[1] - e["base"]
+                    # predaleko: verovatno drugi red sa istim tekstom
+                    if abs(ddy) <= 0.6 * e["size"] and abs(got[2] - e["x"]) <= 2 * e["size"]:
+                        dy = ddy
+                if abs(dy) >= 0.05 * EMU:
+                    sh.top = int(round(sh.top - dy))
+                    moved += 1
+                done: dict[int, float] = {}                   # pasus -> već ispravljen pomak
+                for g in e.get("gaps") or []:
+                    _fix_gap(sh, g, spans_at, dy, e["size"], done)
+        prs.save(str(path))
+        rendered.close()
+        return moved
+    finally:
+        try:
+            os.remove(tmp_pdf)
+        except OSError:
+            pass
+
+
+def _fix_gap(sh, g, spans_at, dy, size, done):
+    """Svaki deo reda mora da počne tačno gde i u PDF-u. Znakovi iz zamenskih fontova
+    (strelica iz Segoe UI Symbol, Σ, …) u PowerPoint-u su često drugačije širine nego po
+    merenju fonta, pa se širina prethodnog dela (razmak slova) ispravi za izmerenu razliku.
+    `done` pamti koliko je pomaka u pasusu već ispravljeno ranijim granicama."""
+    want = _norm_text(g["text"])[:10]
+    if len(want) < 1:
+        return
+    y = g["y"] + dy                                    # pre pomeranja okvira
+    cands = [sp for sp in spans_at if sp[0] and (sp[0].startswith(want) or want.startswith(sp[0][:10]))
+             and abs(sp[2] - y) < 0.6 * size]
+    if not cands:
+        return
+    got = min(cands, key=lambda sp: abs(sp[1] - g["x"]))
+    dx = got[1] - g["x"]
+    if abs(dx) > 3 * size:
+        return
+    delta = dx - done.get(g["para"], 0.0)
+    done[g["para"]] = dx
+    if abs(delta) < 0.05 * EMU:
+        return
+    try:
+        run = sh.text_frame.paragraphs[g["para"]].runs[g["run"]]
+    except IndexError:
+        return
+    old = int(run.font._rPr.get("spc") or 0)
+    run.font._rPr.set("spc", str(int(round(old - delta / EMU * 100 / g.get("n", 1)))))
+
+
+def _norm_text(t: str) -> str:
+    return re.sub(r"\s+", "", t)

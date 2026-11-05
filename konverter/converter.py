@@ -854,6 +854,8 @@ def pdf_to_excel(src: Path, dst: Path, progress=None, selected: list[int] | None
 # ---------------------------------------------------------------- javni ulaz
 
 PPT_EDITABLE, PPT_IMAGES = "editable", "images"
+PPT_EXACT = "exact"     # „Verni izgled“: strana bez teksta kao slika, tekst izmenjiv iznad nje
+PPT_MODES = (PPT_EDITABLE, PPT_EXACT, PPT_IMAGES)
 SLIDE_SIZE_AUTO = "auto"
 LONG_PATH = 240          # od ove dužine putanje Python biblioteke i Office traže kratku kopiju
 
@@ -969,7 +971,7 @@ def _finalize(dst: Path, final: Path) -> Path:
 
 
 def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir: str | Path | None = None,
-            progress=None, ppt_mode: str = PPT_EDITABLE, *,
+            progress=None, ppt_mode: str = PPT_EDITABLE, *, pptx_fonts: bool = True, pptx_refine: bool = True,
             pages: str | None = None, password: str | None = None, ask_password=None,
             ocr_enabled: bool = True, ocr_lang: str | None = None, ocr_progress=None,
             image_opts: dict | None = None, excel_selected: list[int] | None = None,
@@ -1052,7 +1054,13 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
                 elif target == PPT:
                     import pdf_pptx
 
-                    pdf_pptx.convert(pdf, out, progress=progress, slide_size=slide_size)
+                    export = None
+                    if pptx_refine and session is not None:
+                        # provera položaja teksta u PowerPoint-ovom rasporedu (vidi pdf_pptx.refine_positions)
+                        export = lambda a, b: ppt_to_pdf(session, Path(a), Path(b))  # noqa: E731
+                    pdf_pptx.convert(pdf, out, progress=progress, slide_size=slide_size, embed_fonts=pptx_fonts,
+                                     mode=pdf_pptx.MODE_EXACT if ppt_mode == PPT_EXACT else pdf_pptx.MODE_EDITABLE,
+                                     export_pdf=export)
                 elif target == EXCEL:
                     pdf_to_excel(pdf, out, progress=progress, selected=excel_selected, one_sheet=excel_one_sheet,
                                  page_numbers=page_numbers)

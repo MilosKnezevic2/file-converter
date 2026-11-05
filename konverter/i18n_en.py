@@ -859,4 +859,23 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "Otvori izabrani fajl": "Open the selected file",
     "Izaberi strane": "Choose pages",
     "Meni za izabrani red": "Menu for the selected row",
+    # ------------------------------------------------------------ PDF → PowerPoint: verni izgled, fontovi
+    "Verni izgled": "Exact look",
+    "(verni izgled)": "(exact look)",
+    "Slajd izgleda kao original: oblici i slike su verna slika u pozadini, a sav tekst je izmenjiv, "
+    "u originalnim fontovima.":
+        "The slide looks like the original: shapes and images are an exact background picture, and all "
+        "text is editable, in the original fonts.",
+    "Originalni fontovi iz PDF-a": "Original fonts from the PDF",
+    "Fontovi ugrađeni u PDF ugrađuju se i u PowerPoint, pa tekst izgleda kao u originalu i na računaru koji "
+    "te fontove nema. U PDF-u su samo slova koja se u dokumentu pojavljuju: novo slovo koga nema PowerPoint "
+    "piše drugim fontom.":
+        "Fonts embedded in the PDF are embedded in PowerPoint too, so text looks like the original even on a "
+        "computer without those fonts. The PDF holds only the letters used in the document: PowerPoint writes "
+        "a new letter that is missing in another font.",
+    "Proveri položaj teksta kroz PowerPoint": "Check text placement through PowerPoint",
+    "Posle konverzije PowerPoint iscrta slajdove, a svaki red teksta se pomeri tačno na mesto iz PDF-a. "
+    "Sporije (PowerPoint mora biti instaliran), ali najverniji raspored.":
+        "After converting, PowerPoint lays out the slides and every line of text is moved exactly to its place "
+        "in the PDF. Slower (PowerPoint must be installed), but the most faithful layout.",
 }

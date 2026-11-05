@@ -161,7 +161,7 @@ class App:
         if self.pdf_target not in (cv.WORD, cv.PPT, cv.EXCEL, cv.IMAGES):
             self.pdf_target = cv.WORD
         self.ppt_mode = s.get("ppt_mode", cv.PPT_EDITABLE)
-        if self.ppt_mode not in (cv.PPT_EDITABLE, cv.PPT_IMAGES):
+        if self.ppt_mode not in cv.PPT_MODES:
             self.ppt_mode = cv.PPT_EDITABLE
         self.excel_mode = s.get("excel_mode", "sheets")
         if self.excel_mode not in ("sheets", "one", "pick"):
@@ -247,7 +247,8 @@ class App:
         # Dodatne opcije izabranog cilja (red se vidi samo kad ih cilj ima)
         self.ctx = tk.Frame(wrap, bg=C["bg"])
         self.ppt_box = self._option_box(t("Slajdovi:"))
-        self.ppt_seg = Segmented(self.ppt_box, [(cv.PPT_EDITABLE, t("Izmenjivi")), (cv.PPT_IMAGES, t("Kao slike"))],
+        self.ppt_seg = Segmented(self.ppt_box, [(cv.PPT_EDITABLE, t("Izmenjivi")), (cv.PPT_EXACT, t("Verni izgled")),
+                                                (cv.PPT_IMAGES, t("Kao slike"))],
                                  self.ppt_mode, self._on_ppt_mode_change)
         self.ppt_seg.pack(side="left", padx=(px(10), 0))
         self.excel_box = self._option_box(t("Tabele:"))
@@ -420,9 +421,12 @@ class App:
     def _update_hint(self):
         target = self.pdf_target
         if target == cv.PPT:
-            text = (t("Tekst, oblici, spojnice, tabele i stubičasti grafikoni postaju pravi PowerPoint elementi "
-                      "koje možeš da menjaš; slike i prelivi ostaju slike.") if self.ppt_mode == cv.PPT_EDITABLE
-                    else t("Svaka strana postaje slika na slajdu: izgleda identično, ali se ne može menjati."))
+            text = {
+                cv.PPT_EDITABLE: t("Tekst, oblici, spojnice, tabele i stubičasti grafikoni postaju pravi PowerPoint "
+                                   "elementi koje možeš da menjaš; slike i prelivi ostaju slike."),
+                cv.PPT_EXACT: t("Slajd izgleda kao original: oblici i slike su verna slika u pozadini, a sav tekst "
+                                "je izmenjiv, u originalnim fontovima."),
+            }.get(self.ppt_mode, t("Svaka strana postaje slika na slajdu: izgleda identično, ali se ne može menjati."))
         elif target == cv.EXCEL:
             text = {
                 "sheets": t("Svaka tabela ide u poseban list, a brojevi postaju pravi brojevi (i „1.234,56“ i „1,234.56“)."),
@@ -873,7 +877,7 @@ class App:
                 target = cv.PDF
             elif target not in (cv.WORD, cv.PPT, cv.EXCEL, cv.IMAGES):
                 target = self.pdf_target
-            if target == cv.PPT and rec.get("mode") in (cv.PPT_EDITABLE, cv.PPT_IMAGES):
+            if target == cv.PPT and rec.get("mode") in cv.PPT_MODES:
                 ppt_mode = rec["mode"]
             it = by_path.get(src)
             if it is None:
@@ -1117,6 +1121,8 @@ class App:
             "image_opts": image_opts,
             "excel_one_sheet": excel_mode == "one",
             "slide_size": s.get("powerpoint_slide_size", cv.SLIDE_SIZE_AUTO),
+            "pptx_fonts": bool(s.get("powerpoint_originalni_fontovi", True)),
+            "pptx_refine": bool(s.get("powerpoint_provera_polozaja", True)),
             "opts": self.out_opts,
             "reserved": set(),
         }

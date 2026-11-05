@@ -13,6 +13,7 @@ import io
 import os
 import shutil
 import sys
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -152,9 +153,10 @@ def main():
     # 4) tačkasta linija kao custDash, strelica pa razmak pa tekst
     dash = [ln for sh in s4.shapes for ln in sh._element.iter(qn("a:custDash"))]
     assert dash, "tačkasta linija nije custDash"
-    arrow = [r for r in _runs(s4) if "\u27a4" in r.text]
-    assert arrow and arrow[0].text.endswith(" "), [r.text for r in _runs(s4)]
-    assert "Symbol" in arrow[0].font.name, arrow[0].font.name
+    runs = list(_runs(s4))
+    i = next((n for n, r in enumerate(runs) if "\u27a4" in r.text), None)
+    assert i is not None and i + 1 < len(runs) and runs[i + 1].text == " ", [r.text for r in runs]
+    assert "Symbol" in runs[i].font.name, runs[i].font.name
     print("  tačkasta linija (custDash) i razmak posle strelice: OK")
 
     # nemački nazivi stilova u registru („Arial Narrow Fett“) -> podebljan Arial Narrow
@@ -182,9 +184,144 @@ def main():
         print("  strana 1920×1080 -> Word: OK")
     else:
         print("  strana 1920×1080 se smanjuje za Word: OK (Word preskočen, KF_WORD=1)")
+
+    _test_original_fonts()
     if not os.environ.get("KF_KEEP"):
         shutil.rmtree(WORK, ignore_errors=True)
     print("OK")
+
+
+# ---------------------------------------------------------------------- originalni fontovi
+
+TEST_FAMILY = "KF Probni Serif"      # ime koje sigurno nije instalirano
+
+
+def _test_font() -> bytes:
+    """Podskup Georgie preimenovan u porodicu koja ne postoji na računaru."""
+    from fontTools import subset
+    from fontTools.ttLib import TTFont
+
+    src = FONTS / "georgia.ttf"
+    tt = TTFont(str(src))
+    opts = subset.Options()
+    opts.name_IDs = ["*"]
+    sub = subset.Subsetter(opts)
+    sub.populate(text="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,:")
+    sub.subset(tt)
+    for rec in tt["name"].names:
+        if rec.nameID in (1, 4, 16):
+            rec.string = TEST_FAMILY
+        elif rec.nameID == 6:
+            rec.string = "KFProbniSerif-Regular"
+    buf = io.BytesIO()
+    tt.save(buf)
+    return buf.getvalue()
+
+
+def _pdf_with_truetype(path: Path):
+    """PDF sa ugrađenim jednostavnim TrueType fontom (kao Keynote/Word): /Subtype /TrueType,
+    WinAnsiEncoding, FontFile2. Strana 1: naslov i tekst sa indeksom (V_N)."""
+    from fontTools.ttLib import TTFont
+
+    data = _test_font()
+    tt = TTFont(io.BytesIO(data))
+    upm = tt["head"].unitsPerEm
+    cmap = tt.getBestCmap()
+    widths = [int(tt["hmtx"][cmap[c]][0] * 1000 / upm) if c in cmap else 0 for c in range(32, 127)]
+    doc = pymupdf.open()
+    page = doc.new_page(width=960, height=540)
+    ff = doc.get_new_xref()
+    doc.update_object(ff, f"<< /Length1 {len(data)} >>")
+    doc.update_stream(ff, data)
+    fd = doc.get_new_xref()
+    doc.update_object(fd, f"<< /Type /FontDescriptor /FontName /ABCDEF+KFProbniSerif-Regular /Flags 32 "
+                          f"/FontBBox [-200 -250 1200 950] /ItalicAngle 0 /Ascent 900 /Descent -250 "
+                          f"/CapHeight 700 /StemV 80 /FontFile2 {ff} 0 R >>")
+    fx = doc.get_new_xref()
+    doc.update_object(fx, f"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+KFProbniSerif-Regular "
+                          f"/FirstChar 32 /LastChar 126 /Widths [{' '.join(map(str, widths))}] "
+                          f"/Encoding /WinAnsiEncoding /FontDescriptor {fd} 0 R >>")
+    doc.xref_set_key(page.xref, "Resources", f"<< /Font << /F9 {fx} 0 R /F8 << /Type /Font /Subtype /Type1 "
+                                              "/BaseFont /Helvetica >> >> >>")
+    content = (b"BT /F9 44 Tf 60 440 Td (Originalni font Probe) Tj ET "
+               b"BT /F8 30 Tf 60 300 Td (V) Tj ET BT /F8 20 Tf 81 292 Td (N) Tj ET "
+               b"BT /F8 30 Tf 100 300 Td (endliche Menge) Tj ET")
+    cx = doc.get_new_xref()
+    doc.update_object(cx, "<<>>")
+    doc.update_stream(cx, content)
+    page.set_contents(cx)
+    doc.save(str(path))
+
+
+def _test_original_fonts():
+    src = WORK / "font.pdf"
+    _pdf_with_truetype(src)
+
+    # 1) font iz PDF-a: pravi TrueType sa Unicode mapom, porodica i stil iz imena
+    import pdf_fonts
+
+    with pymupdf.open(str(src)) as d:
+        faces = pdf_fonts.collect(d)
+    key = ("KF Probni Serif", False, False)
+    assert key in faces, list(faces)
+    face = faces[key]
+    assert face.covers("Originalni font Probe"), "slova iz PDF-a nedostaju u fontu"
+    print("  font iz PDF-a:", face.family, len(face.cmap), "znakova")
+
+    # 2) .pptx: font ugrađen (ppt/fonts/*.fntdata + embeddedFontLst), tekst u originalnoj porodici
+    dst = WORK / "font.pptx"
+    rep = pdf_pptx.convert(src, dst)
+    assert rep.get("embedded_fonts") == 1, rep
+    with zipfile.ZipFile(dst) as z:
+        names = z.namelist()
+        pres = z.read("ppt/presentation.xml").decode("utf-8")
+        data = z.read(next(n for n in names if n.endswith(".fntdata")))
+    assert 'typeface="KF Probni Serif"' in pres and "embeddedFontLst" in pres
+    assert data[34:36] == b"\x4c\x50", "fntdata nije EOT (MagicNumber)"
+    prs = Presentation(str(dst))
+    fams = {r.font.name for r in _runs(prs.slides[0]) if "Originalni" in r.text}
+    assert fams == {"KF Probni Serif"}, fams
+    print("  .pptx: font ugrađen (EOT), tekst u originalnoj porodici")
+
+    # 3) indeks: pomerena osnovna linija, 1,5× veličina (PowerPoint ga crta na 2/3)
+    sub = [r for r in _runs(prs.slides[0]) if r.text.strip() == "N"]
+    assert sub and int(sub[0].font._rPr.get("baseline") or 0) < 0, "indeks nije spušten"
+    assert abs(sub[0].font.size.pt - 20 * pdf_pptx.SUBSCRIPT_SCALE) < 0.2, sub[0].font.size.pt
+    print("  indeks V_N: spušten, veličina", sub[0].font.size.pt)
+
+    # 4) „Verni izgled“: jedna slika strane u pozadini, sav tekst izmenjiv, bez oblika
+    dst2 = WORK / "verni.pptx"
+    pdf_pptx.convert(WORK / "mac.pdf", dst2, mode=pdf_pptx.MODE_EXACT)
+    prs2 = Presentation(str(dst2))
+    for slide in prs2.slides:
+        pics = [sh for sh in slide.shapes if sh.shape_type == 13]
+        autos = [sh for sh in slide.shapes if sh.shape_type in (1, 5)]
+        assert len(pics) == 1 and pics[0].width >= prs2.slide_width * 0.99, [sh.shape_type for sh in slide.shapes]
+        assert not autos, "u vernom izgledu ne sme biti oblika"
+    assert any("Grammatiken" in r.text for r in _runs(prs2.slides[3])), "tekst nije izmenjiv"
+    print("  verni izgled: pozadina + izmenjiv tekst")
+
+    # 5) provera kroz PowerPoint: prvi red teksta tačno na mestu iz PDF-a
+    if os.environ.get("KF_OFFICE"):
+        import converter as cv
+
+        dst3 = WORK / "provera.pptx"
+        with cv.OfficeSession() as s:
+            rep = pdf_pptx.convert(src, dst3, export_pdf=lambda a, b: cv.ppt_to_pdf(s, Path(a), Path(b)))
+            cv.ppt_to_pdf(s, dst3, WORK / "provera.pdf")
+        with pymupdf.open(str(src)) as a, pymupdf.open(str(WORK / "provera.pdf")) as b:
+            k = b[0].rect.width / a[0].rect.width
+            want = {s["text"].strip(): s["origin"] for bl in a[0].get_text("dict")["blocks"]
+                    for ln in bl.get("lines", []) for s in ln["spans"]}
+            got = {s["text"].strip(): s["origin"] for bl in b[0].get_text("dict")["blocks"]
+                   for ln in bl.get("lines", []) for s in ln["spans"]}
+        for t in ("Originalni font Probe", "endliche Menge"):
+            dx = got[t][0] / k - want[t][0]
+            dy = got[t][1] / k - want[t][1]
+            assert abs(dx) < 1 and abs(dy) < 1, (t, dx, dy)
+        print("  provera kroz PowerPoint: tekst na mestu (< 1 pt)")
+    else:
+        print("  provera kroz PowerPoint: preskočena (KF_OFFICE=1)")
 
 
 if __name__ == "__main__":

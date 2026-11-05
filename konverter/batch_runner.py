@@ -334,11 +334,21 @@ class _Runner:
             kw[name] = forward
         return kw
 
+    def _needs_office(self, it) -> bool:
+        """Office treba i za PDF → PowerPoint kad je uključena provera položaja teksta
+        kroz PowerPoint (izmenjivi slajdovi i „Verni izgled“)."""
+        if self.o.needs_office:
+            return self.o.needs_office(it)
+        if needs_office(it):
+            return True
+        return (it.target == cv.PPT and self.o.ppt_mode != cv.PPT_IMAGES
+                and bool(self.o.convert_kwargs.get("pptx_refine")) and cv.kind_of(it.path) == cv.PDF)
+
     # ------------------------------------------------------------ glavna petlja
 
     def run(self):
         _active.add(self)
-        is_office = self.o.needs_office or needs_office
+        is_office = self._needs_office
         office = [it for it in self.items if is_office(it)]
         py = [it for it in self.items if not is_office(it)]
         mode = self.o.mode
@@ -450,7 +460,7 @@ class _Runner:
                 if not self._claim(it, wait=True):
                     self._end(it, "cancelled")
                     continue
-                office = (self.o.needs_office or needs_office)(it)
+                office = self._needs_office(it)
                 if office and (session is None or session.killed):  # posle prekida: svež Office
                     if session is not None:
                         self.session = None
