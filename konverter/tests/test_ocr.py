@@ -220,6 +220,28 @@ def test_rotated():
         assert recall(d[0].get_text()) >= 0.85
 
 
+def test_fallback(scan: Path):
+    """PP-OCR padne na strani (npr. modul fali u zapakovanoj aplikaciji): strana ide kroz Windows OCR."""
+    if not ocr._paddle_ok():
+        print("  preskočeno (PP-OCR nije dostupan)")
+        return
+    import ocr_engine
+
+    real = ocr_engine.Engine.recognize
+
+    def broken(self, gray):
+        raise ModuleNotFoundError("No module named 'unittest'")
+
+    ocr_engine.Engine.recognize = broken
+    try:
+        out = ocr.ocr_pdf(scan, TMP / "rezerva.pdf", mode=ocr.MODE_SEARCHABLE)
+    finally:
+        ocr_engine.Engine.recognize = real
+    with pymupdf.open(str(out)) as d:
+        assert recall(d[0].get_text()) >= 0.85, d[0].get_text()
+    print("  Windows OCR preuzeo stranu: OK")
+
+
 def test_conversions(scan: Path):
     """Od kraja do kraja: for_target + converter.convert za svaki cilj."""
     out_dir = TMP / "izlaz"
@@ -338,7 +360,7 @@ def main():
             print(test.__name__)
             test()
         for test in (test_needs_ocr, test_searchable, test_editable, test_unavailable, test_cancel,
-                     test_conversions):
+                     test_fallback, test_conversions):
             print(test.__name__)
             test(scan)
         print("test_rotated")

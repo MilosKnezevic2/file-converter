@@ -303,6 +303,36 @@ def make_pdf(path: Path):
     doc.save(str(path))
 
 
+def ocr_selftest(target: Path, pdf: Path, env: dict):
+    """Sken (strana kao slika) → izmenjivi PowerPoint u zapakovanoj aplikaciji: PP-OCR mora da radi
+    (modeli, onnxruntime, scipy), a ne da tiho padne ili pređe na Windows OCR."""
+    import pymupdf
+    from pptx import Presentation
+
+    if not (target / "modeli").is_dir():
+        print("  OCR u instaliranoj aplikaciji: PRESKOČENO (build bez PP-OCR modela)")
+        return
+    scan = TMP / "probni_sken.pdf"
+    with pymupdf.open(str(pdf)) as src:
+        pix = src[0].get_pixmap(dpi=300, colorspace=pymupdf.csGRAY)
+    doc = pymupdf.open()
+    page = doc.new_page(width=pix.width * 72 / 300, height=pix.height * 72 / 300)
+    page.insert_image(page.rect, stream=pix.tobytes("png"))
+    doc.save(str(scan))
+    slog = TMP / "samotest_ocr.txt"
+    subprocess.run([str(target / EXE), "--samotest", str(slog), "pptx:editable", str(scan)], env=env, timeout=600)
+    text = slog.read_text(encoding="utf-8") if slog.exists() else "(nema dnevnika)"
+    assert "-> done" in text, text
+    out = scan.with_suffix(".pptx")
+    words = " ".join(sh.text_frame.text for sh in Presentation(str(out)).slides[0].shapes if sh.has_text_frame)
+    assert all(w in words for w in ("Artikal", "Jabuke", "Kruške", "1.234,50")), words
+    applog = Path(env["APPDATA"]) / "Konverter" / "logs" / "konverter.log"
+    logged = applog.read_text(encoding="utf-8", errors="replace") if applog.exists() else ""
+    assert "PP-OCR nije" not in logged and "OCR strane" not in logged, logged[-3000:]
+    out.unlink()
+    print("  OCR u instaliranoj aplikaciji (PP-OCR, sken → izmenjivi PowerPoint): OK")
+
+
 def test_real_setup():
     setup = build.DIST / f"{build.setup_name()}.exe"
     if not setup.exists():
@@ -331,6 +361,7 @@ def test_real_setup():
         assert out.exists() and out.stat().st_size > 1000, out
         out.unlink()
     print("  instalirana aplikacija konvertuje (samotest xlsx, pptx): OK")
+    ocr_selftest(target, pdf, env)
 
     if OFFICE:
         office_selftest(target, pdf, env)

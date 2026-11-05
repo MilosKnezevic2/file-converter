@@ -87,8 +87,10 @@ def _paddle_ok() -> bool:
     if os.environ.get("KONVERTER_OCR", "").lower() == "windows":
         return False
     try:
+        import numpy  # noqa: F401
         import ocr_models
         import onnxruntime  # noqa: F401
+        from scipy import ndimage  # noqa: F401   (zapakovana aplikacija: proveri da je sve tu)
 
         return ocr_models.available()
     except Exception:
@@ -136,6 +138,21 @@ def _engine(lang: str | None):
             return ocr_engine.Engine(lang)
         except Exception:
             log.exception("PP-OCR nije mogao da se pokrene; koristim Windows OCR")
+    return _windows_engine(lang)
+
+
+def _windows_fallback(engine):
+    """Windows OCR kao rezerva kad PP-OCR padne na strani (jednom napravljen po mehanizmu)."""
+    if getattr(engine, "windows", None) is None:
+        lang = None if engine.lang in ("", "auto") else engine.lang
+        try:
+            engine.windows = _windows_engine(lang)
+        except OcrError:                 # npr. ćirilica nije instalirana u Windowsu
+            engine.windows = _windows_engine(None)
+    return engine.windows
+
+
+def _windows_engine(lang: str | None):
     OcrEngine, Language = _winrt()[:2]
     if lang:
         try:
@@ -161,7 +178,11 @@ def _engine(lang: str | None):
 def _recognize(engine, gray) -> tuple[list[list[Word]], float]:
     """Prepoznaj sivu PIL sliku. Vraća redove reči (u pikselima) i ugao iskošenja."""
     if hasattr(engine, "recognize"):            # PP-OCR (ocr_engine.Engine)
-        return engine.recognize(gray)
+        try:
+            return engine.recognize(gray)
+        except Exception:
+            log.exception("PP-OCR nije uspeo na strani; koristim Windows OCR")
+            return _recognize(_windows_fallback(engine), gray)
     _, _, SoftwareBitmap, BitmapPixelFormat, AsyncStatus = _winrt()
     bmp = SoftwareBitmap.create_copy_from_buffer(gray.tobytes(), BitmapPixelFormat.GRAY8, gray.width, gray.height)
     # Bez .get(): ono ne radi u STA thread-u, a radni thread aplikacije je STA zbog Office COM-a.
