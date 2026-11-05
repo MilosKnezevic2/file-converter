@@ -188,6 +188,7 @@ def main():
     _test_original_fonts()
     _test_word()
     _test_quality()
+    _test_charts()
     if not os.environ.get("KF_KEEP"):
         shutil.rmtree(WORK, ignore_errors=True)
     print("OK")
@@ -460,6 +461,75 @@ def _test_quality():
             assert e[2]["score"] >= 95
     assert "quality" in kinds and kinds.index("quality") < kinds.index("done"), kinds
     print("  batch: događaj kontrole pre „done“: OK")
+
+
+CHARTS = [
+    ("BAR_CLUSTERED", ["Beograd", "Novi Sad", "Nis", "Kragujevac"], [("2024", (12, 19, 7, 15)), ("2025", (8, 11, 5, 9))]),
+    ("COLUMN_STACKED", ["Q1", "Q2", "Q3", "Q4"], [("A", (4, 6, 3, 5)), ("B", (2, 3, 4, 1)), ("C", (1, 2, 2, 3))]),
+    ("LINE_MARKERS", ["Jan", "Feb", "Mar", "Apr", "Maj", "Jun"], [("Temp", (3, 5, 9, 14, 19, 23)),
+                                                                 ("Kisa", (40, 35, 45, 50, 60, 55))]),
+    ("PIE", ["Word", "Excel", "PowerPoint", "PDF"], [("Udeo", (40, 25, 20, 15))]),
+]
+
+
+def _test_charts():
+    """Vodoravni/naslagani/linijski/pita grafikoni i levo poravnat tekst u obliku (PDF iz PowerPoint-a)."""
+    if not os.environ.get("KF_OFFICE"):
+        print("  grafikoni i tekst u obliku: preskočeno (KF_OFFICE=1)")
+        return
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.enum.text import PP_ALIGN
+    from pptx.util import Emu, Pt
+
+    import converter as cv
+
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Emu(960 * 12700), Emu(540 * 12700)
+    for kind, cats, series in CHARTS:
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        data = CategoryChartData()
+        data.categories = cats
+        for n, v in series:
+            data.add_series(n, v)
+        ch = sl.shapes.add_chart(getattr(XL_CHART_TYPE, kind), Emu(60 * 12700), Emu(40 * 12700), Emu(640 * 12700),
+                                 Emu(440 * 12700), data).chart
+        ch.font.size = Pt(14)
+        ch.has_legend = True
+        ch.legend.position = XL_LEGEND_POSITION.BOTTOM
+        ch.legend.include_in_layout = False
+        if kind == "PIE":
+            ch.plots[0].has_data_labels = True
+    sl = prs.slides.add_slide(prs.slide_layouts[6])
+    box = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, Emu(100 * 12700), Emu(100 * 12700), Emu(500 * 12700), Emu(200 * 12700))
+    tf = box.text_frame
+    tf.text = "Prvi red levo"
+    tf.add_paragraph().text = "Drugi, duzi red teksta levo"
+    for p in tf.paragraphs:
+        p.alignment = PP_ALIGN.LEFT
+    src = WORK / "grafikoni.pptx"
+    prs.save(str(src))
+    with cv.OfficeSession() as s:
+        pdf = WORK / "grafikoni.pdf"
+        cv.ppt_to_pdf(s, src, pdf)
+        out = WORK / "grafikoni_out.pptx"
+        pdf_pptx.convert(pdf, out, export_pdf=lambda a, b: cv.ppt_to_pdf(s, Path(a), Path(b)))
+    res = Presentation(str(out))
+    for (kind, cats, series), slide in zip(CHARTS, res.slides):
+        charts = [sh.chart for sh in slide.shapes if sh.has_chart]
+        assert charts, f"{kind}: grafikon nije prepoznat"
+        c = charts[0]
+        assert getattr(XL_CHART_TYPE, kind) == c.chart_type, (kind, c.chart_type)
+        assert list(c.plots[0].categories) == cats, (kind, list(c.plots[0].categories))
+        got = [list(se.values) for se in c.plots[0].series]
+        assert got == [list(map(float, v)) for _, v in series], (kind, got)
+        if kind != "PIE":
+            assert [se.name for se in c.plots[0].series] == [n for n, _ in series], kind
+    shapes = [sh for sh in res.slides[4].shapes if sh.shape_type == 1 and sh.has_text_frame and sh.text_frame.text.strip()]
+    assert shapes and "Prvi red levo" in shapes[0].text_frame.text, "levo poravnat tekst nije u obliku"
+    assert shapes[0].text_frame.paragraphs[0].alignment == PP_ALIGN.LEFT
+    print("  grafikoni (vodoravni, naslagani, linijski, pita) sa tačnim podacima; levo poravnat tekst u obliku: OK")
 
 
 if __name__ == "__main__":

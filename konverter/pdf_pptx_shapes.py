@@ -844,6 +844,11 @@ def find_charts(drawings, spans, page_rect):
             continue
         for x in bars:
             used.add(id(x))
+        stacked = [x for x in bars if any(abs(o["r"][3] - x["r"][1]) <= 1.0 and abs(o["r"][0] - x["r"][0]) <= 0.6
+                                          and abs(o["r"][2] - x["r"][2]) <= 0.6 and o["color"] != x["color"]
+                                          for o in rects)]
+        if len(stacked) >= 2:
+            continue  # naslagani stubovi: pdf_charts._find_stacked
         if not _has_axis(bars, base, drawings, spans):
             continue  # niz jednakih pravougaonika bez ose nije grafikon (dugmad, kartice…)
         below = [x for x in rects if abs(x["r"][1] - base) <= 0.6 and abs((x["r"][2] - x["r"][0]) - bw) <= 0.6

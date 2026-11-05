@@ -311,8 +311,10 @@ class _PageBuilder:
                     continue
                 if _rgb(e["fill"]) == _rgb(line["color"]) and S.attach_head(line, e):
                     e["_head"] = True
+                    line.setdefault("head_drawings", []).append(e)
                     self.presets.pop(id(e), None)
         for key, line in list(self.lines.items()):
+            line["pts"] = _drop_collinear(line["pts"])   # 1018→1096,6→1098,6 je jedna duž
             S.orient(line)
             tol = max(2.0, 1.5 * line["width"])
             line["cxn"] = (S.nearest_site(line["pts"][0], self.presets, tol),
@@ -320,6 +322,8 @@ class _PageBuilder:
             geo = S.connector_geometry(line["pts"])
             if geo is None or not (line["heads"] or any(line["cxn"])):
                 del self.lines[key]
+                for e in line.get("head_drawings", []):   # linija ostaje oblik: vrh se crta sam
+                    e.pop("_head", None)
                 continue
             line["geo"] = geo
 
@@ -328,8 +332,18 @@ class _PageBuilder:
             charts, reasons = shapes_mod.find_charts(drawings, spans, self.page.rect)
         except Exception as e:
             self.notes.append(f"greška pri prepoznavanju grafikona ({e})")  # i18n: ne (samo dnevnik)
-            return []
+            charts, reasons = [], []
         self.notes += reasons
+        # vodoravni i naslagani stubovi, linijski i pita grafikoni (pdf_charts)
+        try:
+            import pdf_charts
+
+            used = set().union(*[c["used_drawings"] for c in charts]) if charts else set()
+            more, why = pdf_charts.find([d for d in drawings if id(d) not in used], spans, self.page.rect)
+            charts += more
+            self.notes += why
+        except Exception as e:
+            self.notes.append(f"greška pri prepoznavanju grafikona ({e})")  # i18n: ne (samo dnevnik)
         page = self.page.rect
         kept = []
         for ch in charts:
@@ -384,12 +398,18 @@ class _PageBuilder:
             seq = min(h["seq"] for h, _ in members)
             if any(d["seqno"] < e["seqno"] < seq and e["rect"].intersects(mb) for e in drawings):
                 continue
-            if len(merged["lines"]) > 1 and "center" not in self._alignments(merged["lines"]):
-                continue
+            al = self._alignments(merged["lines"]) if len(merged["lines"]) > 1 else ["left", "center", "right"]
             cx = (mb.x0 + mb.x1) / 2
-            if not tr[0] < cx < tr[2] or abs(cx - (tr[0] + tr[2]) / 2) > max(2.0, 0.08 * (box[2] - box[0])):
+            centered = tr[0] < cx < tr[2] and abs(cx - (tr[0] + tr[2]) / 2) <= max(2.0, 0.08 * (box[2] - box[0]))
+            if "center" in al and centered:
+                align = "center"
+            elif "left" in al and mb.x0 >= tr[0] - 1 and mb.x1 <= tr[2] + 1:
+                align = "left"            # levo poravnat tekst u obliku (npr. nabrajanje u kartici)
+            elif "right" in al and mb.x0 >= tr[0] - 1 and mb.x1 <= tr[2] + 1:
+                align = "right"
+            else:
                 continue
-            self.shape_text[id(d)] = (merged, tr)
+            self.shape_text[id(d)] = (merged, tr, align)
             for h, _ in members:
                 h["in_shape"] = True
 
@@ -612,14 +632,16 @@ class _PageBuilder:
             _set_dash(ln, d.get("dashes"), width)
             cap = d.get("lineCap")
             cap = cap[0] if isinstance(cap, (tuple, list)) else cap
+            if ln.attrib.pop("kfDots", None):
+                cap = None                              # tačkasta linija: ravan kraj (vidi _set_dash)
             if cap in (1, 2):
                 ln.set("cap", "rnd" if cap == 1 else "sq")
         else:
             shp.line.fill.background()
 
         if id(d) in self.shape_text:
-            group, tr = self.shape_text[id(d)]
-            self._shape_text(shp, group, tr)
+            group, tr, align = self.shape_text[id(d)]
+            self._shape_text(shp, group, tr, align)
 
     def _connector(self, d, line):
         """Linija/strelica kao PowerPoint spojnica (p:cxnSp) sa vrhovima strelica."""
@@ -660,6 +682,8 @@ class _PageBuilder:
                 ln = el.spPr.find(qn("a:ln"))
             cap = d.get("lineCap")
             cap = cap[0] if isinstance(cap, (tuple, list)) else cap
+            if ln.attrib.pop("kfDots", None):
+                cap = None
             if cap in (1, 2):
                 ln.set("cap", "rnd" if cap == 1 else "sq")
         _set_alpha(ln.find(qn("a:solidFill")), line.get("opacity"))
@@ -702,10 +726,29 @@ class _PageBuilder:
             filled = [c for c in cells if c and c.strip()]
             if t.row_count < 2 or t.col_count < 2 or len(filled) < 3 or len(filled) < 0.3 * len(cells):
                 continue
+            if not self._table_keeps_text(t, data):
+                continue          # pogrešno prepoznata struktura: oblici i tekst daju verniji izgled
             rows = [[tuple(c) if c else None for c in r.cells] for r in t.rows]
             result.append({"bbox": _R(t.bbox), "rows": rows, "data": data,
                            "row_bbox": [_R(r.bbox) for r in t.rows]})
         return result
+
+    def _table_keeps_text(self, t, data) -> bool:
+        """Tabela je prava samo ako njene ćelije sadrže (skoro) sav tekst koji u PDF-u stoji
+        unutar nje. Kad find_tables pogrešno odredi redove i kolone (npr. tabela samo sa
+        vodoravnim linijama i vitičastom zagradom), deo teksta ostaje van ćelija i nestao bi."""
+        import pymupdf
+
+        box = pymupdf.Rect(t.bbox)
+        inside = "".join(self.page.get_textbox(box).split())
+        if not inside:
+            return True
+        got = "".join("".join(c.split()) for row in data for c in row if c)
+        from collections import Counter
+
+        want, have = Counter(inside), Counter(got)
+        kept = sum(min(n, have[ch]) for ch, n in want.items())
+        return kept >= 0.95 * sum(want.values())
 
     def _table(self, tab, drawings_inside, spans):
         from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
@@ -968,7 +1011,7 @@ class _PageBuilder:
                             "gaps": self._gaps})
         self._gaps = []
 
-    def _shape_text(self, shp, group, tr):
+    def _shape_text(self, shp, group, tr, align="center"):
         """Tekst u obliku: unutrašnje margine se biraju tako da tekst ostane tačno
         gde je bio, a okvir za tekst je okvir preseta (tr, u poenima PDF-a)."""
         from pptx.enum.text import MSO_ANCHOR
@@ -980,6 +1023,10 @@ class _PageBuilder:
         cx = (lay["x0"] + lay["x1"]) / 2
         dl, dr = cx - tr[0], tr[2] - cx
         m_l, m_r = (dl - dr, 0.0) if dl > dr else (0.0, dr - dl)
+        if align == "left":
+            m_l, m_r = max(0.0, lay["x0"] - tr[0]), 0.0
+        elif align == "right":
+            m_l, m_r = 0.0, max(0.0, tr[2] - lay["x1"])
         box_h = tr[3] - tr[1]
         t_ins, b_ins = lay["top"] - tr[1], tr[3] - (lay["top"] + height)
         if 0 <= t_ins < box_h:
@@ -996,7 +1043,7 @@ class _PageBuilder:
         tf.margin_left, tf.margin_right = emu(m_l), emu(m_r)
         tf.margin_top, tf.margin_bottom = emu(m_t), emu(m_b)
         tf.vertical_anchor = anchor
-        self._paragraphs(tf, lines, "center", lay["spacing"])
+        self._paragraphs(tf, lines, align, lay["spacing"])
         self.stats["text_in_shapes"] += 1
 
     # ------------------------------------------------------------------ grafikoni
@@ -1014,7 +1061,12 @@ class _PageBuilder:
         data.categories = ch["categories"]
         for i, s in enumerate(ch["series"]):
             data.add_series(s["name"] or _t("Serija {n}", n=i + 1), s["values"])
-        gf = self.slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Emu(self.X(x0)), Emu(self.Y(y0)),
+        kind = ch.get("kind", "column")
+        ctype = {"column": XL_CHART_TYPE.COLUMN_CLUSTERED, "bar": XL_CHART_TYPE.BAR_CLUSTERED,
+                 "stacked": XL_CHART_TYPE.COLUMN_STACKED, "pie": XL_CHART_TYPE.PIE,
+                 "line": XL_CHART_TYPE.LINE_MARKERS if any(sr.get("marker") for sr in ch["series"])
+                 else XL_CHART_TYPE.LINE}[kind]
+        gf = self.slide.shapes.add_chart(ctype, Emu(self.X(x0)), Emu(self.Y(y0)),
                                          Emu(self.L(cw)), Emu(self.L(chh)), data)
         chart = gf.chart
         self.shape_ids[id(ch)] = gf.shape_id
@@ -1022,17 +1074,29 @@ class _PageBuilder:
         if span:
             self._chart_font(chart.font, span)
         plot = chart.plots[0]
-        plot.gap_width = ch["gap"]
-        plot.overlap = ch["overlap"]
+        if kind in ("column", "bar", "stacked"):
+            plot.gap_width = ch["gap"]
+            plot.overlap = ch["overlap"]
         plot.vary_by_categories = bool(ch["point_fills"])
         for ser, s in zip(plot.series, ch["series"]):
+            if kind == "line":
+                self._line_series(ser, s)
+                continue
             ser.format.fill.solid()
             ser.format.fill.fore_color.rgb = _RGB(_rgb(s["fill"]))
-            ser.invert_if_negative = False
+            if kind != "pie":
+                ser.invert_if_negative = False
             for i, fill in enumerate(ch["point_fills"] or []):
                 pt = ser.points[i].format.fill
                 pt.solid()
                 pt.fore_color.rgb = _RGB(_rgb(fill))
+                if kind == "pie" and ch.get("stroke") is not None:
+                    ln = ser.points[i].format.line
+                    ln.color.rgb = _RGB(_rgb(ch["stroke"]))
+                    ln.width = Emu(max(3175, int((ch.get("stroke_width") or 1) * self.k)))
+        if kind == "pie":
+            self._pie_rest(chart, plot, ch, x0, y0, cw, chh)
+            return
 
         va, ca = chart.value_axis, chart.category_axis
         if ch["axis"]:
@@ -1089,6 +1153,56 @@ class _PageBuilder:
             tf = chart.chart_title.text_frame
             tf.text = title["text"]
             self._chart_font(tf.paragraphs[0].runs[0].font, title["span"])
+        px0, py0, px1, py1 = ch["plot"]
+        _manual_layout(chart._chartSpace.chart.plotArea, "inner",
+                       ((px0 - x0) / cw, (py0 - y0) / chh, (px1 - px0) / cw, (py1 - py0) / chh))
+        _chart_area(chart, ch["frame"], self.k)
+        self.stats["charts"] += 1
+
+    def _line_series(self, ser, s):
+        """Linijska serija: boja i debljina linije, oznake tačaka kao u PDF-u."""
+        from pptx.enum.chart import XL_MARKER_STYLE
+        from pptx.util import Emu, Pt
+
+        ser.smooth = False
+        ln = ser.format.line
+        ln.color.rgb = _RGB(_rgb(s["line"]))
+        ln.width = Emu(max(3175, int(s.get("width", 1.0) * self.k)))
+        mk = ser.marker
+        if s.get("marker"):
+            mk.style = {"square": XL_MARKER_STYLE.SQUARE, "diamond": XL_MARKER_STYLE.DIAMOND,
+                        "triangle": XL_MARKER_STYLE.TRIANGLE}.get(s.get("marker_shape"), XL_MARKER_STYLE.CIRCLE)
+            size = s.get("marker_size", 5) * self.k / EMU
+            mk.size = max(2, min(72, int(round(size))))
+            mk.format.fill.solid()
+            mk.format.fill.fore_color.rgb = _RGB(_rgb(s["line"]))
+            mk.format.line.color.rgb = _RGB(_rgb(s["line"]))
+        else:
+            mk.style = XL_MARKER_STYLE.NONE
+
+    def _pie_rest(self, chart, plot, ch, x0, y0, cw, chh):
+        """Pita: natpisi podataka, legenda, oblast crtanja (krug) i okvir."""
+        from pptx.enum.chart import XL_LABEL_POSITION, XL_LEGEND_POSITION
+
+        if ch["data_labels"]:
+            plot.has_data_labels = True
+            dl = plot.data_labels
+            dl.number_format, dl.number_format_is_linked = ch["label_fmt"], False
+            dl.position = {"outside": XL_LABEL_POSITION.OUTSIDE_END, "inside_end": XL_LABEL_POSITION.INSIDE_END
+                           }.get(ch.get("label_pos"), XL_LABEL_POSITION.CENTER)
+            self._chart_font(dl.font, ch["data_label_span"])
+        legend = ch["legend"]
+        chart.has_legend = legend is not None
+        if legend is not None:
+            px0, py0, px1, py1 = ch["plot"]
+            lcx = (legend[0] + legend[2]) / 2
+            pos = (XL_LEGEND_POSITION.BOTTOM if legend[1] >= py1 else XL_LEGEND_POSITION.TOP if legend[3] <= py0
+                   else XL_LEGEND_POSITION.RIGHT if lcx > px1 else XL_LEGEND_POSITION.LEFT)
+            chart.legend.position = pos
+            chart.legend.include_in_layout = False
+            if ch["legend_span"]:
+                self._chart_font(chart.legend.font, ch["legend_span"])
+        chart.has_title = False
         px0, py0, px1, py1 = ch["plot"]
         _manual_layout(chart._chartSpace.chart.plotArea, "inner",
                        ((px0 - x0) / cw, (py0 - y0) / chh, (px1 - px0) / cw, (py1 - py0) / chh))
@@ -1267,10 +1381,20 @@ def _set_dash(ln, dashes, width) -> bool:
         for old in ln.findall(qn(tag)):
             ln.remove(old)
     cust = etree.SubElement(ln, qn("a:custDash"))
+    # Tačke (crtica ≈ 0 sa zaobljenim krajem): PowerPoint crticu ne pravi kraćom od debljine
+    # linije, pa bi zaobljena tačka bila kapsula 2:1. Kvadratna tačka iste veličine, ista perioda.
+    dots = all(on <= 0.25 * w for on in nums[0::2])
     for on, off in zip(nums[0::2], nums[1::2]):
         ds = etree.SubElement(cust, qn("a:ds"))
-        ds.set("d", str(max(1, int(round(on / w * 100000)))))
-        ds.set("sp", str(max(1, int(round(off / w * 100000)))))
+        if dots:
+            ds.set("d", "100000")
+            ds.set("sp", str(max(1, int(round((on + off) / w * 100000)) - 100000)))
+        else:
+            ds.set("d", str(max(1, int(round(on / w * 100000)))))
+            ds.set("sp", str(max(1, int(round(off / w * 100000)))))
+    if dots:
+        ln.set("cap", "flat")
+        ln.set("kfDots", "1")                        # pozivalac ne sme da vrati zaobljen kraj
     # redosled u a:ln: popuna, pa crtice, pa spoj i vrhovi strelica
     ln.remove(cust)
     fill = None
@@ -1408,9 +1532,9 @@ def _chart_area(chart, frame, k):
     fill = '<a:noFill/>'
     line = '<a:ln><a:noFill/></a:ln>'
     if frame is not None:
-        if frame.get("fill") is not None and frame.get("type") in ("f", "fs"):
+        if frame.get("fill") is not None and frame.get("type") in ("f", "fs") and frame.get("fill_opacity") != 0:
             fill = f'<a:solidFill><a:srgbClr val="{_rgb(frame["fill"])}"/></a:solidFill>'
-        if frame.get("color") is not None and frame.get("type") in ("s", "fs"):
+        if frame.get("color") is not None and frame.get("type") in ("s", "fs") and frame.get("stroke_opacity") != 0:
             w = max(1270, int((frame.get("width") or 0.75) * k))
             line = f'<a:ln w="{w}"><a:solidFill><a:srgbClr val="{_rgb(frame["color"])}"/></a:solidFill></a:ln>'
     xml = (f'<c:spPr xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
@@ -1479,6 +1603,26 @@ def _seq_of(rect, text_seq, exact=False) -> int:
         if best_key is None or key < best_key:
             best, best_key = s, key
     return best if best is not None else 10 ** 9
+
+
+def _drop_collinear(pts, tol=0.6):
+    """Tačke koje leže na pravoj između susednih (i duplikati) se uklanjaju."""
+    out = []
+    for p in pts:
+        if out and abs(p[0] - out[-1][0]) < 0.05 and abs(p[1] - out[-1][1]) < 0.05:
+            continue
+        out.append(p)
+    i = 1
+    while 0 < i < len(out) - 1:
+        (ax, ay), (bx, by), (cx, cy) = out[i - 1], out[i], out[i + 1]
+        cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        length = math.hypot(cx - ax, cy - ay) or 1.0
+        dot = (bx - ax) * (cx - ax) + (by - ay) * (cy - ay)
+        if abs(cross) / length <= tol and 0 <= dot <= length * length:
+            del out[i]
+        else:
+            i += 1
+    return out
 
 
 def text_blocks(page):
