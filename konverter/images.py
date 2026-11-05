@@ -1,0 +1,331 @@
+"""Slike ↔ PDF: slike (JPG, PNG, BMP, GIF, TIFF, WebP, HEIC) u PDF i strane PDF-a u slike.
+
+JPEG se ugrađuje bez ponovnog kodiranja (isti bajtovi, rotacija iz EXIF-a ide
+kroz PDF), pa PDF nije veći od samih slika. HEIC/HEIF radi ako je instaliran
+pillow-heif. Sve se radi lokalno preko Pillow-a i PyMuPDF-a, bez Office-a.
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import os
+from pathlib import Path
+
+from applog import log
+from i18n import t
+
+IMAGE_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".webp",
+             ".heic", ".heif"}
+HEIF_EXT = {".heic", ".heif"}
+
+IMAGE = "img"       # nova vrsta izvora za converter.kind_of
+IMAGES = "images"   # novi cilj za PDF („Slike“)
+
+PAGE_FIT, PAGE_A4, PAGE_LETTER = "prilagodi", "A4", "Letter"
+PAGE_SIZES = {PAGE_A4: (595.28, 841.89), PAGE_LETTER: (612.0, 792.0)}  # u tačkama (1/72 inča)
+ORIENT_AUTO, ORIENT_PORTRAIT, ORIENT_LANDSCAPE = "auto", "portrait", "landscape"
+FMT_PNG, FMT_JPG = "png", "jpg"
+
+JPEG_QUALITY = 90
+DEFAULT_DPI = 96        # kad slika ne kaže svoju rezoluciju
+MAX_PAGE_PT = 14400     # PDF ne dozvoljava stranu veću od 200 inča
+MAX_RENDER_PX = 80_000_000  # ~240 MB u memoriji; preko toga se rezolucija smanjuje
+
+_LOSSY = {"JPEG", "MPO", "WEBP", "HEIF", "AVIF"}       # ponovo se kodiraju kao JPEG
+_EXIF_ROTATE = {3: 180, 6: -90, 8: 90}                # EXIF orijentacija → rotacija u PDF-u
+_heif: bool | None = None
+
+# Konstante iznad su pre ovog uvoza namerno: converter.py može da uvozi IMAGE_EXT iz ovog modula
+from converter import ConversionError  # noqa: E402
+
+
+def heif_available() -> bool:
+    global _heif
+    if _heif is None:
+        try:
+            import pillow_heif
+
+            pillow_heif.register_heif_opener()
+            _heif = True
+        except Exception:
+            _heif = False
+    return _heif
+
+
+def is_image(path: str | Path) -> bool:
+    return Path(path).suffix.lower() in IMAGE_EXT
+
+
+def _long(path: Path) -> str:
+    """Putanja koju Windows prihvata i preko 260 znakova."""
+    s = os.path.abspath(path)
+    return s if s.startswith("\\\\?\\") or len(s) < 240 else "\\\\?\\" + s
+
+
+def _mkdir(folder: Path):
+    os.makedirs(_long(folder), exist_ok=True)
+
+
+def _unique(path: Path) -> Path:
+    """Kao converter.unique_path, ali radi i sa predugačkim putanjama."""
+    if not os.path.exists(_long(path)):
+        return path
+    n = 1
+    while os.path.exists(_long(cand := path.with_name(f"{path.stem} ({n}){path.suffix}"))):
+        n += 1
+    return cand
+
+
+# ---------------------------------------------------------------- slike -> PDF
+
+def _open_image(path: Path):
+    from PIL import Image
+
+    if path.suffix.lower() in HEIF_EXT and not heif_available():
+        raise ConversionError(t("HEIC/HEIF slike ne mogu da se otvore jer nedostaje dodatak pillow-heif."))
+    try:
+        data = Path(_long(path)).read_bytes()
+    except OSError as e:
+        raise ConversionError(t("Ne mogu da pročitam „{name}“: {err}", name=path.name, err=e.strerror or e)) from e
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.load()
+    except Image.DecompressionBombError as e:
+        raise ConversionError(t("Slika „{name}“ je prevelika.", name=path.name)) from e
+    except Exception as e:
+        raise ConversionError(t("„{name}“ nije ispravna slika ili format nije podržan.", name=path.name)) from e
+    return img, data
+
+
+def _dpi(img) -> float:
+    try:
+        x = float(img.info.get("dpi", (0, 0))[0])
+    except (TypeError, ValueError, IndexError):
+        x = 0
+    return x if 30 <= x <= 2400 else DEFAULT_DPI
+
+
+def _flatten(im):
+    """U RGB ili sivo; providni delovi postaju beli (kao na papiru)."""
+    from PIL import Image
+
+    if im.mode in ("I;16", "I;16B", "I;16L", "I"):
+        return im.point(lambda v: v * (1 / 256)).convert("L")
+    if im.mode == "F":
+        return im.convert("L")
+    if im.mode == "P":
+        im = im.convert("RGBA" if "transparency" in im.info else "RGB")
+    if im.mode in ("RGBA", "LA", "PA", "RGBa", "La"):
+        rgba = im.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, "white")
+        bg.paste(rgba, mask=rgba.getchannel("A"))
+        return bg.convert("L") if im.mode in ("LA", "La") else bg
+    if im.mode in ("1", "L", "RGB"):
+        return im
+    return im.convert("RGB")
+
+
+def _frames(img, data: bytes):
+    """Strane koje slika daje: (bajtovi za PDF, širina, visina, dpi, rotacija).
+    TIFF daje sve strane, GIF samo prvi kadar, ostali jednu sliku."""
+    from PIL import ImageOps
+
+    fmt = (img.format or "").upper()
+    orientation = img.getexif().get(0x0112, 1)
+    if fmt in ("JPEG", "MPO") and img.mode in ("RGB", "L") and orientation in (1, 3, 6, 8):
+        # Isti JPEG ulazi u PDF; PDF ga samo okrene kako EXIF kaže
+        offsets = getattr(img, "_MpoImageFile__mpoffsets", None)  # MPO (iPhone, 3D): samo prva slika
+        if fmt == "MPO" and offsets and len(offsets) > 1:
+            data = data[:offsets[1]]
+        w, h = img.size
+        if orientation in (6, 8):
+            w, h = h, w
+        yield data, w, h, _dpi(img), _EXIF_ROTATE.get(orientation, 0)
+        return
+
+    count = getattr(img, "n_frames", 1) if fmt == "TIFF" else 1
+    for i in range(count):
+        if count > 1:
+            img.seek(i)
+        im = ImageOps.exif_transpose(img) if orientation not in (1, None) else img
+        im = _flatten(im)
+        lossy = fmt in _LOSSY or (fmt == "TIFF" and img.info.get("compression") == "jpeg")
+        buf = io.BytesIO()
+        if lossy and im.mode != "1":
+            im.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True)
+        else:
+            im.save(buf, "PNG", compress_level=6)
+        yield buf.getvalue(), im.width, im.height, _dpi(img), 0
+
+
+def _layout(w_px: int, h_px: int, dpi: float, page: str, orientation: str, margin: float):
+    """Veličina strane i pravougaonik slike, u tačkama."""
+    iw, ih = w_px * 72 / dpi, h_px * 72 / dpi
+    if page == PAGE_FIT:
+        s = min(1.0, (MAX_PAGE_PT - 2 * margin) / max(iw, ih))
+        iw, ih = iw * s, ih * s
+        return (iw + 2 * margin, ih + 2 * margin), (margin, margin, margin + iw, margin + ih)
+    pw, ph = PAGE_SIZES[page]
+    if orientation == ORIENT_LANDSCAPE or (orientation == ORIENT_AUTO and w_px > h_px):
+        pw, ph = ph, pw
+    aw, ah = pw - 2 * margin, ph - 2 * margin
+    s = min(aw / iw, ah / ih, 1.0)  # smanji da stane, ali ne uvećavaj sitne slike
+    iw, ih = iw * s, ih * s
+    x, y = (pw - iw) / 2, (ph - ih) / 2
+    return (pw, ph), (x, y, x + iw, y + ih)
+
+
+def images_to_pdf(files, dst, page: str = PAGE_FIT, orientation: str = ORIENT_AUTO, margin_mm: float = 0,
+                  one_file: bool = True, progress=None) -> list[Path]:
+    """Slike u PDF. one_file=True: sve slike u PDF `dst` (redom, TIFF sa svim stranama).
+    one_file=False: `dst` je fascikla i svaka slika dobija svoj „<ime>.pdf“.
+    Vraća napravljene PDF-ove."""
+    import pymupdf
+
+    files = [Path(f) for f in files]
+    if not files:
+        raise ConversionError(t("Nije izabrana nijedna slika."))
+    if page not in (PAGE_FIT, *PAGE_SIZES):
+        raise ValueError(f"page={page!r}")
+    if orientation not in (ORIENT_AUTO, ORIENT_PORTRAIT, ORIENT_LANDSCAPE):
+        raise ValueError(f"orientation={orientation!r}")
+    margin = max(0.0, float(margin_mm)) * 72 / 25.4
+    if page != PAGE_FIT and min(PAGE_SIZES[page]) - 2 * margin < 72:
+        raise ConversionError(t("Margine su prevelike za izabranu veličinu strane."))
+
+    dst = Path(dst)
+    if one_file:
+        _mkdir(dst.parent)
+        groups = [(files, dst)]
+    else:
+        _mkdir(dst)
+        groups = [([f], None) for f in files]
+
+    made: list[Path] = []
+    done = 0
+    for group, out in groups:
+        doc = pymupdf.open()
+        try:
+            for f in group:
+                log.info("Slika u PDF: %s", f)
+                img, data = _open_image(f)
+                try:
+                    for payload, w, h, dpi, rot in _frames(img, data):
+                        (pw, ph), rect = _layout(w, h, dpi, page, orientation, margin)
+                        pg = doc.new_page(width=pw, height=ph)
+                        pg.insert_image(pymupdf.Rect(rect), stream=payload, rotate=rot, keep_proportion=False)
+                except ConversionError:
+                    raise
+                except Exception as e:
+                    log.exception("Slika %s", f)
+                    raise ConversionError(t("Slika „{name}“ ne može da se ubaci u PDF: {err}",
+                                            name=f.name, err=e)) from e
+                finally:
+                    img.close()
+                done += 1
+                if progress:
+                    progress(done, len(files))
+            if out is None:
+                out = _unique(dst / f"{group[0].stem}.pdf")
+            doc.set_metadata({"title": out.stem, "creator": "Konverter fajlova"})
+            try:
+                Path(_long(out)).write_bytes(doc.tobytes(garbage=3, deflate=True))
+            except OSError as e:
+                _remove([out])
+                raise ConversionError(t("Ne mogu da sačuvam „{name}“: {err}", name=out.name,
+                                        err=e.strerror or e)) from e
+            made.append(out)
+        finally:
+            doc.close()
+    return made
+
+
+def merged_pdf_path(files, folder) -> Path:
+    """Ime za spojeni PDF: „<prva slika> (spojeno N slika).pdf“, bez prepisivanja postojećeg."""
+    files = [Path(f) for f in files]
+    name = files[0].stem if len(files) == 1 else t("{name} (spojeno {n} slika)", name=files[0].stem, n=len(files))
+    return _unique(Path(folder) / f"{name}.pdf")
+
+
+# ---------------------------------------------------------------- PDF -> slike
+
+def parse_pages(text: str, count: int) -> list[int] | None:
+    """„1-3, 5“ → [1, 2, 3, 5]; prazno → None (sve strane)."""
+    text = (text or "").replace(" ", "")
+    if not text:
+        return None
+    pages: set[int] = set()
+    for part in text.split(","):
+        try:
+            a, _, b = part.partition("-")
+            lo, hi = int(a), int(b) if b else int(a)
+        except ValueError:
+            raise ConversionError(t("Neispravan opseg strana: „{opseg}“.", opseg=part)) from None
+        if lo < 1 or hi > count or lo > hi:
+            raise ConversionError(t("PDF ima {n} strana, a traženo je „{opseg}“.", n=count, opseg=part))
+        pages.update(range(lo, hi + 1))
+    return sorted(pages)
+
+
+def pdf_to_images(src, out_dir, fmt: str = FMT_PNG, dpi: int = 150, pages=None, progress=None) -> list[Path]:
+    """Strane PDF-a u slike „<ime>_str-001.png“. `pages` su brojevi strana od 1 (None = sve)."""
+    import pymupdf
+
+    src, out_dir = Path(src), Path(out_dir)
+    fmt = {"jpeg": FMT_JPG}.get(fmt.lower(), fmt.lower())
+    if fmt not in (FMT_PNG, FMT_JPG):
+        raise ValueError(f"fmt={fmt!r}")
+    if not 30 <= dpi <= 1200:
+        raise ValueError(f"dpi={dpi!r}")
+    try:
+        doc = pymupdf.open(stream=Path(_long(src)).read_bytes(), filetype="pdf")
+    except Exception as e:
+        raise ConversionError(t("Ne mogu da otvorim PDF: {err}", err=e)) from e
+    made: list[Path] = []
+    try:
+        if doc.needs_pass:
+            raise ConversionError(t("PDF je zaštićen lozinkom."))
+        n = doc.page_count
+        if n == 0:
+            raise ConversionError(t("PDF nema nijednu stranu."))
+        nums = list(range(1, n + 1)) if pages is None else sorted(set(int(p) for p in pages))
+        bad = [p for p in nums if not 1 <= p <= n]
+        if bad or not nums:
+            raise ConversionError(t("PDF ima {n} strana, a traženo je „{opseg}“.", n=n,
+                                    opseg=", ".join(map(str, bad)) or "-"))
+        _mkdir(out_dir)
+        digits = max(3, len(str(n)))
+        for i, p in enumerate(nums, start=1):
+            page = doc[p - 1]
+            zoom = dpi / 72
+            area = page.rect.width * page.rect.height * zoom * zoom
+            if area > MAX_RENDER_PX:
+                zoom *= math.sqrt(MAX_RENDER_PX / area)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+            eff = round(zoom * 72)
+            pix.set_dpi(eff, eff)
+            data = pix.tobytes("png") if fmt == FMT_PNG else pix.tobytes("jpg", jpg_quality=JPEG_QUALITY)
+            dst = _unique(out_dir / f"{src.stem}_str-{p:0{digits}d}.{fmt}")
+            Path(_long(dst)).write_bytes(data)
+            made.append(dst)
+            if progress:
+                progress(i, len(nums))
+    except ConversionError:
+        _remove(made)
+        raise
+    except Exception as e:
+        log.exception("PDF u slike: %s", src)
+        _remove(made)
+        raise ConversionError(t("Ne mogu da napravim slike iz PDF-a: {err}", err=e)) from e
+    finally:
+        doc.close()
+    return made
+
+
+def _remove(paths):
+    for p in paths:
+        try:
+            os.remove(_long(p))
+        except OSError:
+            pass

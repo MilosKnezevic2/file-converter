@@ -1,0 +1,137 @@
+"""Argumenti komandne linije.
+
+    "Konverter fajlova.exe" --u docx --odmah "C:\\…\\ugovor.pdf"   (iz menija desnog klika)
+    "Konverter fajlova.exe" a.pdf b.docx                          (prevučeno na prečicu, „Pošalji u“)
+    "Konverter fajlova.exe" --registruj-meni | --odjavi-meni       (instaler)
+    "Konverter fajlova.exe" --samotest <log> <docx|pptx|xlsx> fajl…  (provera zapakovane aplikacije)
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import converter as cv
+from i18n import t
+
+IMAGE_TARGETS = ("png", "jpg")
+TARGETS = (cv.WORD, cv.PPT, cv.EXCEL, cv.PDF, *IMAGE_TARGETS)
+PDF_TARGETS = (cv.WORD, cv.PPT, cv.EXCEL, *IMAGE_TARGETS)
+_ALIASES = {"word": cv.WORD, "doc": cv.WORD, "ppt": cv.PPT, "powerpoint": cv.PPT, "excel": cv.EXCEL,
+            "xls": cv.EXCEL, "jpeg": "jpg"}
+
+
+class CliError(Exception):
+    pass
+
+
+@dataclass
+class SelfTest:
+    log: Path
+    target: str
+    files: list[str]
+
+
+@dataclass
+class Options:
+    target: str | None = None       # --u
+    now: bool = False               # --odmah
+    register_menu: bool = False     # --registruj-meni
+    unregister_menu: bool = False   # --odjavi-meni
+    selftest: SelfTest | None = None
+    files: list[Path] = field(default_factory=list)
+
+    @property
+    def gui(self) -> bool:
+        """Da li se otvara prozor (meni se registruje bez prozora)."""
+        return not (self.register_menu or self.unregister_menu)
+
+    def target_for(self, path: str | Path, pdf_target: str) -> str | None:
+        """Cilj za jedan fajl: --u ako ima smisla za taj fajl, inače uobičajeno pravilo aplikacije."""
+        kind = cv.kind_of(path)
+        if kind is None:
+            return None
+        if self.target is None:
+            return cv.target_for(path, pdf_target)
+        if kind == cv.PDF:
+            return self.target if self.target in PDF_TARGETS else None
+        return cv.PDF if self.target == cv.PDF else None
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise CliError(t("Neispravan poziv programa: {m}", m=message))
+
+    def exit(self, status=0, message=None):
+        raise CliError(t("Neispravan poziv programa: {m}", m=message or status))
+
+
+def _target(value: str) -> str:
+    v = value.strip().lower().lstrip(".")
+    v = _ALIASES.get(v, v)
+    if v not in TARGETS:
+        raise argparse.ArgumentTypeError(t("nepoznat format „{v}“ (dozvoljeno: {ok})", v=value, ok=", ".join(TARGETS)))
+    return v
+
+
+def _parser() -> _Parser:
+    p = _Parser(prog="Konverter fajlova", add_help=False, allow_abbrev=False)
+    p.add_argument("--u", dest="target", type=_target, metavar="FORMAT")
+    p.add_argument("--odmah", dest="now", action="store_true")
+    p.add_argument("--registruj-meni", dest="register_menu", action="store_true")
+    p.add_argument("--odjavi-meni", dest="unregister_menu", action="store_true")
+    p.add_argument("--samotest", nargs=2, metavar=("LOG", "FORMAT"))
+    p.add_argument("files", nargs="*")
+    return p
+
+
+def parse(argv: list[str], cwd: str | Path | None = None) -> Options:
+    """Relativne putanje se vezuju za cwd (kod prosleđivanja to je folder procesa koji je prosledio)."""
+    ns = _parser().parse_intermixed_args(list(argv))
+    if ns.register_menu and ns.unregister_menu:
+        raise CliError(t("--registruj-meni i --odjavi-meni ne mogu zajedno"))
+    base = Path(cwd) if cwd else Path.cwd()
+    files = [Path(f) if Path(f).is_absolute() else base / f for f in ns.files if f.strip()]
+    opts = Options(target=ns.target, now=ns.now, register_menu=ns.register_menu,
+                   unregister_menu=ns.unregister_menu, files=files)
+    if ns.samotest:
+        log, target = ns.samotest
+        target = _ALIASES.get(target.lower(), target.lower())
+        if target not in (cv.WORD, cv.PPT, cv.EXCEL):
+            raise CliError(t("--samotest prima docx, pptx ili xlsx"))
+        opts.selftest = SelfTest(Path(log) if Path(log).is_absolute() else base / log, target,
+                                 [str(f) for f in files])
+    return opts
+
+
+def parse_forwarded(batch) -> list[Options]:
+    """Argumenti koje su poslale druge instance (single_instance.Forwarded); neispravni se preskaču."""
+    from applog import log
+
+    out = []
+    for fwd in batch:
+        try:
+            opts = parse(fwd.argv, cwd=fwd.cwd or None)
+        except CliError:
+            log.info("Preskočeni prosleđeni argumenti: %r", fwd.argv)
+            continue
+        if opts.gui and opts.selftest is None:
+            out.append(opts)
+    return out
+
+
+def run_menu_command(opts: Options) -> int:
+    """--registruj-meni / --odjavi-meni bez prozora; vraća izlazni kod procesa."""
+    import shell_integration
+    from applog import log
+
+    try:
+        if opts.register_menu:
+            shell_integration.register()
+        elif opts.unregister_menu:
+            shell_integration.unregister()
+        return 0
+    except OSError:
+        log.exception("Meni u Exploreru nije upisan/obrisan")
+        return 1
