@@ -184,7 +184,7 @@ class _PageBuilder:
         page = self.page
         prect = page.rect
         log = page.get_bboxlog()
-        drawings = page.get_drawings()
+        drawings = self._clipped(page.get_drawings())
         trace = page.get_texttrace()
         blocks = text_blocks(page)
         spans = [(s, l) for b in blocks if b["type"] == 0 for l in b["lines"] for s in l["spans"] if s["text"].strip()]
@@ -277,6 +277,9 @@ class _PageBuilder:
             if not group.get("in_shape"):
                 add(group["seq"], lambda g=group: self._text(g))
 
+        for seq, vis in getattr(self, "clip_pictures", []):
+            if vis.width > 0.5 and vis.height > 0.5:
+                add(seq, lambda vis=vis, seq=seq: self._picture(vis & prect, self._text_free(), seq))
         for _, _, fn in sorted(elements, key=lambda e: (e[0], e[1])):
             try:
                 fn()
@@ -403,6 +406,8 @@ class _PageBuilder:
             centered = tr[0] < cx < tr[2] and abs(cx - (tr[0] + tr[2]) / 2) <= max(2.0, 0.08 * (box[2] - box[0]))
             if "center" in al and centered:
                 align = "center"
+            elif (box[2] - box[0]) * (box[3] - box[1]) > 4 * max(mb.width * mb.height, 1.0):
+                continue                  # veliki pravougaonik (pozadina) nije „kartica“ za ovaj tekst
             elif "left" in al and mb.x0 >= tr[0] - 1 and mb.x1 <= tr[2] + 1:
                 align = "left"            # levo poravnat tekst u obliku (npr. nabrajanje u kartici)
             elif "right" in al and mb.x0 >= tr[0] - 1 and mb.x1 <= tr[2] + 1:
@@ -430,6 +435,65 @@ class _PageBuilder:
         return True
 
     # ------------------------------------------------------------------ slike
+
+    def _clipped(self, drawings):
+        """Crteži sečeni važećim isečkom (clip) iz PDF-a. Linije (npr. mreža kariranog papira
+        koja izlazi daleko van slike) se seku geometrijski; ostali oblici koji izlaze van
+        isečka postaju slika tačno isečenog dela (_clip_pictures)."""
+        import pymupdf
+
+        try:
+            ext = self.page.get_drawings(extended=True)
+            self._ext = ext
+        except Exception:
+            return drawings
+        stack: dict[int, pymupdf.Rect] = {}
+        clip_of: dict[int, pymupdf.Rect] = {}
+        for x in ext:
+            lvl = x.get("level") or 0
+            if x.get("type") == "clip":
+                sc = pymupdf.Rect(x["scissor"])
+                for k in [k for k in stack if k >= lvl]:
+                    del stack[k]
+                stack[lvl] = sc
+            elif x.get("type") == "group":
+                continue
+            elif x.get("seqno") is not None:
+                eff = [r for k, r in stack.items() if k < lvl]
+                if eff:
+                    clip_of[x["seqno"]] = eff[-1] if len(eff) == 1 else _intersect_all(eff)
+        out = []
+        self.clip_pictures = []
+        prect = self.page.rect
+        for d in drawings:
+            sc = clip_of.get(d.get("seqno"))
+            r = d["rect"]
+            if sc is not None:
+                sc = sc & prect                              # ivicu strane seče i PowerPoint (slajd)
+                if sc.x0 <= prect.x0 + 1 and sc.y0 <= prect.y0 + 1 and sc.x1 >= prect.x1 - 1 and sc.y1 >= prect.y1 - 1:
+                    sc = None
+            tol = max(2.5, d.get("width") or 0)              # ivica i izlazak od par tačaka se ne vide
+            g = _geom_rect(d) or r                            # okvir geometrije, bez debljine ivice
+            if sc is None or (g.x0 >= sc.x0 - tol and g.y0 >= sc.y0 - tol and g.x1 <= sc.x1 + tol
+                              and g.y1 <= sc.y1 + tol):
+                out.append(d)
+                continue
+            vis = r & sc
+            if vis.is_empty and not (r.width == 0 or r.height == 0):
+                continue                                     # potpuno van isečka: ne vidi se
+            if d.get("type") == "s" and all(it[0] == "l" for it in d["items"]):
+                items = []
+                for it in d["items"]:
+                    seg = _clip_segment(it[1], it[2], sc)
+                    if seg:
+                        items.append(("l", pymupdf.Point(*seg[0]), pymupdf.Point(*seg[1])))
+                if items:
+                    pts = [p for it in items for p in it[1:]]
+                    out.append(dict(d, items=items, rect=pymupdf.Rect(min(p.x for p in pts), min(p.y for p in pts),
+                                                                      max(p.x for p in pts), max(p.y for p in pts))))
+                continue
+            self.clip_pictures.append((d.get("seqno", 0), vis))   # verna slika isečenog dela
+        return out
 
     def _image_clip(self, seq, log, r):
         """Vidljivi deo slike: pravougaonik slike presečen okvirom za isecanje.
@@ -1623,6 +1687,62 @@ def _drop_collinear(pts, tol=0.6):
         else:
             i += 1
     return out
+
+
+def _geom_rect(d):
+    """Okvir tačaka putanje (bez debljine ivice), ili None."""
+    import pymupdf
+
+    xs, ys = [], []
+    for it in d["items"]:
+        if it[0] == "c":                                   # tačke na krivoj, ne kontrolne tačke
+            p0, p1, p2, p3 = it[1:5]
+            for k in range(9):
+                t = k / 8
+                mt = 1 - t
+                xs.append(mt ** 3 * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t ** 3 * p3.x)
+                ys.append(mt ** 3 * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t ** 3 * p3.y)
+            continue
+        for p in it[1:]:
+            if isinstance(p, pymupdf.Rect):
+                xs += [p.x0, p.x1]
+                ys += [p.y0, p.y1]
+            elif isinstance(p, pymupdf.Quad):
+                xs += [q.x for q in (p.ul, p.ur, p.ll, p.lr)]
+                ys += [q.y for q in (p.ul, p.ur, p.ll, p.lr)]
+            elif hasattr(p, "x") and hasattr(p, "y"):
+                xs.append(p.x)
+                ys.append(p.y)
+    if not xs:
+        return None
+    return pymupdf.Rect(min(xs), min(ys), max(xs), max(ys))
+
+
+def _intersect_all(rects):
+    out = rects[0]
+    for r in rects[1:]:
+        out = out & r
+    return out
+
+
+def _clip_segment(p, q, r):
+    """Duž p–q sečena pravougaonikom r (Liang–Barsky); None kad je cela van."""
+    x0, y0, x1, y1 = p[0], p[1], q[0], q[1]
+    dx, dy = x1 - x0, y1 - y0
+    t0, t1 = 0.0, 1.0
+    for pp, qq in ((-dx, x0 - r.x0), (dx, r.x1 - x0), (-dy, y0 - r.y0), (dy, r.y1 - y0)):
+        if abs(pp) < 1e-12:
+            if qq < 0:
+                return None
+            continue
+        t = qq / pp
+        if pp < 0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+        if t0 > t1:
+            return None
+    return (x0 + t0 * dx, y0 + t0 * dy), (x0 + t1 * dx, y0 + t1 * dy)
 
 
 def text_blocks(page):
