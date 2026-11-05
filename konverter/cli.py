@@ -5,6 +5,9 @@
     "Konverter fajlova.exe" --registruj-meni | --odjavi-meni       (instaler)
     "Konverter fajlova.exe" --samotest <log> <docx|pptx|xlsx|images>[:režim] [--lozinka L]
                             [--strane "1-3"] [--spoji] fajl…    (provera zapakovane aplikacije)
+    "Konverter fajlova.exe" --pozadina                             (pokretanje sa Windowsom, praćenje fascikli)
+    "Konverter fajlova.exe" --istorija | --alati [pdf…] | --pregled original [rezultat]
+    "Konverter fajlova.exe" --probna-greska tk|thread|glavni       (provera dnevnika i dijaloga greške)
 
 Režim posle dvotačke: za xlsx „sheets|one|pick“, za pptx „editable|images“.
 """
@@ -19,6 +22,7 @@ import converter as cv
 from i18n import t
 
 IMAGE_TARGETS = ("png", "jpg")
+TEST_ERROR_KINDS = ("tk", "thread", "glavni")
 TARGETS = (cv.WORD, cv.PPT, cv.EXCEL, cv.PDF, *IMAGE_TARGETS)
 PDF_TARGETS = (cv.WORD, cv.PPT, cv.EXCEL, *IMAGE_TARGETS)
 _ALIASES = {"word": cv.WORD, "doc": cv.WORD, "ppt": cv.PPT, "powerpoint": cv.PPT, "excel": cv.EXCEL,
@@ -47,6 +51,11 @@ class Options:
     register_menu: bool = False     # --registruj-meni
     unregister_menu: bool = False   # --odjavi-meni
     selftest: SelfTest | None = None
+    background: bool = False        # --pozadina: bez prozora, praćenje fascikli radi
+    history: bool = False           # --istorija
+    tools: bool = False             # --alati
+    preview: bool = False           # --pregled
+    test_error: str | None = None   # --probna-greska
     files: list[Path] = field(default_factory=list)
 
     @property
@@ -92,6 +101,11 @@ def _parser() -> _Parser:
     p.add_argument("--lozinka", metavar="LOZINKA")
     p.add_argument("--strane", metavar="STRANE")
     p.add_argument("--spoji", action="store_true")
+    p.add_argument("--pozadina", dest="background", action="store_true")
+    p.add_argument("--istorija", dest="history", action="store_true")
+    p.add_argument("--alati", dest="tools", action="store_true")
+    p.add_argument("--pregled", dest="preview", action="store_true")
+    p.add_argument("--probna-greska", dest="test_error", choices=TEST_ERROR_KINDS)
     p.add_argument("files", nargs="*")
     return p
 
@@ -104,7 +118,8 @@ def parse(argv: list[str], cwd: str | Path | None = None) -> Options:
     base = Path(cwd) if cwd else Path.cwd()
     files = [Path(f) if Path(f).is_absolute() else base / f for f in ns.files if f.strip()]
     opts = Options(target=ns.target, now=ns.now, register_menu=ns.register_menu,
-                   unregister_menu=ns.unregister_menu, files=files)
+                   unregister_menu=ns.unregister_menu, background=ns.background, history=ns.history,
+                   tools=ns.tools, preview=ns.preview, test_error=ns.test_error, files=files)
     if ns.samotest:
         log, target = ns.samotest
         target, _, mode = target.lower().partition(":")

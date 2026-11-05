@@ -31,9 +31,13 @@ class PagesField(tk.Frame):
     okvir i poruku. on_change(text, ok) se zove posle svake izmene."""
 
     def __init__(self, master, value: str = "", page_count: int | None = None, on_change=None,
-                 label: bool = True, width: int = 12, bg: str | None = None):
+                 label: bool = True, width: int = 12, bg: str | None = None, msg: tk.Label | None = None,
+                 on_paint=None):
+        """msg: spoljna labela za poruku (npr. levo od polja, da se polje ne pomera dok se kuca);
+        on_paint(greška ili None, opis): posle svake provere (npr. da se duga greška prikaže drugde)."""
         bg = bg or C["bg"]
         super().__init__(master, bg=bg)
+        self.on_paint = on_paint
         self.page_count = page_count
         self.on_change = None
         self.ok = True
@@ -44,8 +48,11 @@ class PagesField(tk.Frame):
         self.entry = tk.Entry(self, textvariable=self.var, width=width, font=(ui.FONT, 10), relief="flat", bd=0,
                               bg=C["card"], fg=C["text"], insertbackground=C["text"], highlightthickness=1)
         self.entry.pack(side="left", padx=(px(10) if label else 0, 0), ipady=px(5), ipadx=px(6))
-        self.msg = tk.Label(self, text="", font=(ui.FONT, 9), bg=bg, fg=C["muted"], anchor="w")
-        self.msg.pack(side="left", padx=(px(8), 0))
+        if msg is None:
+            self.msg = tk.Label(self, text="", font=(ui.FONT, 9), bg=bg, fg=C["muted"], anchor="w")
+            self.msg.pack(side="left", padx=(px(8), 0))
+        else:
+            self.msg = msg
         self.entry.bind("<FocusIn>", self._focus_in)
         self.entry.bind("<FocusOut>", self._focus_out)
         self.entry.bind("<Escape>", lambda e: self.set(""))
@@ -102,6 +109,8 @@ class PagesField(tk.Frame):
         ring = C["err"] if err else C["border"]
         self.entry.configure(highlightbackground=ring, highlightcolor=C["err"] if err else C["accent"])
         self.msg.configure(text=note, fg=C["err"] if err else C["muted"])
+        if self.on_paint:
+            self.on_paint(err, note)
 
     def _focused(self) -> bool:
         try:

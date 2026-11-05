@@ -50,7 +50,7 @@ TARGETS = (cv.WORD, cv.PPT, cv.EXCEL, PNG, cv.PDF)
 TARGET_LABELS = {cv.WORD: "Word", cv.PPT: "PowerPoint", cv.EXCEL: "Excel", PNG: "PNG", cv.PDF: "PDF"}
 AFTER_KEEP, AFTER_MOVE, AFTER_DELETE = "ostavi", "premesti", "obrisi"
 AFTERS = (AFTER_KEEP, AFTER_MOVE, AFTER_DELETE)
-DONE_DIR = "Obrađeno"
+DONE_DIR = "Obrađeno"  # i18n: ne
 
 TEMP_SUFFIXES = {".tmp", ".temp", ".crdownload", ".part", ".partial", ".download", ".opdownload", ".!ut",
                  ".!qb", ".filepart", ".lock"}

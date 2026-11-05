@@ -47,15 +47,15 @@ SHORTCUTS: list[Shortcut] = [
     Shortcut("select_all", "Ctrl+A", "Izaberi sve", G_FILES, ("a",), (0x41,), ctrl=True),
     Shortcut("preview", "Razmak", "Pregled izabranog fajla", G_FILES, ("space",), (0x20,)),
     Shortcut("convert", "Ctrl+Enter", "Konvertuj", G_CONVERT, ("return", "kp_enter"), (0x0D,), ctrl=True),
-    Shortcut("cancel", "Esc", "Otkaži konverziju", G_CONVERT, ("escape",), (0x1B,)),
+    Shortcut("cancel", "Esc", "Otkaži konverziju", G_CONVERT, ("escape",), (0x1B,)),  # i18n: ne
     Shortcut("target_word", "Ctrl+1", "Word", G_TARGET, ("1", "kp_1", "kp_end"), (0x31, 0x61), ctrl=True),
     Shortcut("target_ppt", "Ctrl+2", "PowerPoint", G_TARGET, ("2", "kp_2", "kp_down"), (0x32, 0x62), ctrl=True),
     Shortcut("target_excel", "Ctrl+3", "Excel", G_TARGET, ("3", "kp_3", "kp_next"), (0x33, 0x63), ctrl=True),
     Shortcut("target_images", "Ctrl+4", "Slike", G_TARGET, ("4", "kp_4", "kp_left"), (0x34, 0x64), ctrl=True),
     Shortcut("history", "Ctrl+H", "Istorija", G_WINDOWS, ("h",), (0x48,), ctrl=True),
     Shortcut("tools", "Ctrl+T", "PDF alati", G_WINDOWS, ("t",), (0x54,), ctrl=True),
-    Shortcut("settings", "Ctrl+,", "Podešavanja", G_WINDOWS, ("comma",), (0xBC,), ctrl=True),
-    Shortcut("help", "F1", "Spisak prečica", G_WINDOWS, ("f1",), (0x70,), in_input=True),
+    Shortcut("settings", "Ctrl+,", "Podešavanja", G_WINDOWS, ("comma",), (0xBC,), ctrl=True),  # i18n: ne
+    Shortcut("help", "F1", "Spisak prečica", G_WINDOWS, ("f1",), (0x70,), in_input=True),  # i18n: ne
 ]
 
 

@@ -590,3 +590,18 @@ def apply_after_convert(pdf, settings: dict | None = None, progress: Progress = 
                     allow_copy=bool(setting(settings, "zig_zastita_kopiranje")),
                     allow_edit=bool(setting(settings, "zig_zastita_izmene")), progress=progress)
     return steps
+
+
+def after_convert_post(dst, settings: dict | None = None, progress: Progress = None) -> Path:
+    """Za batch_runner.Options.post (i u pomoćnom procesu): dorada samo kad je rezultat PDF."""
+    dst = Path(dst)
+    if dst.suffix.lower() != ".pdf":
+        return dst
+    try:
+        apply_after_convert(dst, settings, progress=progress)
+    except Exception as e:
+        if type(e).__name__ in ("_Cancelled", "Cancelled"):
+            raise
+        log.exception("Korak posle konverzije nije uspeo: %s", dst)
+        raise pt.ToolError(t("PDF je napravljen, ali dorada nije uspela: {e}", e=e)) from e
+    return dst

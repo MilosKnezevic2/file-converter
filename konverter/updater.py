@@ -81,7 +81,7 @@ def parse_version(text: str) -> tuple:
     """Ključ za poređenje po semver pravilima: 1.2 = 1.2.0, 1.2.0-beta.2 < 1.2.0-rc < 1.2.0."""
     m = _SEMVER.match(str(text).strip())
     if not m:
-        raise ValueError(f"neispravna verzija: {text!r}")
+        raise ValueError(f"neispravna verzija: {text!r}")  # i18n: ne
     nums = tuple(int(g or 0) for g in m.group(1, 2, 3))
     pre = m.group(4)
     if not pre:
@@ -208,7 +208,7 @@ def parse_manifest(data: dict, current: str = __version__) -> UpdateInfo:
         url = check_url(str(data["url"]))
         sha = str(data["sha256"]).strip().lower()
         if not _SHA.match(sha):
-            raise ValueError("sha256")
+            raise ValueError("sha256")  # i18n: ne
         min_version = data.get("min_version") or None
         if min_version is not None:
             min_version = str(min_version).strip()

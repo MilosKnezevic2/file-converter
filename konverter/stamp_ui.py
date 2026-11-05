@@ -420,8 +420,8 @@ class _StampTool(tk.Frame):
 # ====================================================================== Vodeni žig
 
 class VodeniZig(_StampTool):
-    TITLE, KEY, GO, SUFFIX = "Vodeni žig", "zig", "Dodaj žig", "žig"
-    SUB = "Tekst ili slika preko svake strane. Novi fajl dobija nastavak „_žig“; original se ne menja."
+    TITLE, KEY, GO, SUFFIX = "Vodeni žig", "zig", "Dodaj žig", "žig"  # i18n: ne
+    SUB = "Tekst ili slika preko svake strane. Novi fajl dobija nastavak „_žig“; original se ne menja."  # i18n: ne
 
     def build_options(self, o):
         s = self.s
@@ -438,6 +438,7 @@ class VodeniZig(_StampTool):
         self.swatches = tk.Canvas(self.text_row, height=px(22), width=px(26) * (len(COLORS) + 1), bg=C["bg"],
                                   highlightthickness=0, cursor="hand2")
         self.swatches.pack(side="left", padx=(px(10), 0))
+        self.swatches.on_theme_change = self._paint_swatches   # boje žiga su prave boje, ne boje teme
         self.swatches.bind("<Button-1>", self._pick_color)
         self.image_row = tk.Frame(o, bg=C["bg"])
         FlatButton(self.image_row, t("Izaberi sliku…"), self._pick_image).pack(side="left")
@@ -574,8 +575,8 @@ class VodeniZig(_StampTool):
 # ====================================================================== Brojevi strana
 
 class BrojeviStrana(_StampTool):
-    TITLE, KEY, GO, SUFFIX, OP = "Brojevi strana", "brojevi", "Numeriši", "numerisano", "brojevi"
-    SUB = "Broj na svakoj strani; {n} je broj strane, {N} ukupan broj. Novi fajl dobija nastavak „_numerisano“."
+    TITLE, KEY, GO, SUFFIX, OP = "Brojevi strana", "brojevi", "Numeriši", "numerisano", "brojevi"  # i18n: ne
+    SUB = "Broj na svakoj strani; {n} je broj strane, {N} ukupan broj. Novi fajl dobija nastavak „_numerisano“."  # i18n: ne
 
     def build_options(self, o):
         s = self.s
@@ -623,12 +624,12 @@ class BrojeviStrana(_StampTool):
 # ====================================================================== Zaštita
 
 class Zastita(_StampTool):
-    TITLE, KEY, OP = "Zaštita lozinkom", "zastita", ""
-    SUB = "AES-256. Lozinka vlasnika služi za kasniju promenu dozvola ili uklanjanje zaštite."
+    TITLE, KEY, OP = "Zaštita lozinkom", "zastita", ""  # i18n: ne
+    SUB = "AES-256. Lozinka vlasnika služi za kasniju promenu dozvola ili uklanjanje zaštite."  # i18n: ne
 
     def __init__(self, parent, win):
         self.mode = "zastiti"
-        self.GO = "Zaštiti"
+        self.GO = "Zaštiti"  # i18n: ne
         super().__init__(parent, win)
 
     def build_options(self, o):

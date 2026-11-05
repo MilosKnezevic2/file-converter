@@ -8,6 +8,8 @@ pymupdf
 Pillow
 # HEIC/HEIF slike sa telefona; ima win_arm64 wheel
 pillow-heif
+# podskup fonta za vodeni žig i brojeve strana (bez njega PDF je veći za ~570 KB)
+fonttools
 # Windows OCR (Windows.Media.Ocr) za skenirane PDF-ove
 winrt-runtime
 winrt-Windows.Media.Ocr

@@ -411,11 +411,13 @@ def configure_styles(style: ttk.Style | None = None):
             style.configure(name, **{k: v for k, v in restore.items() if v is not None})
             style.map(name, **{k: orig_map.get(k, []) for k in mp})
 
-    style.configure("K.Treeview", background=c["card"], fieldbackground=c["card"], foreground=c["text"])
-    style.map("K.Treeview", background=[("selected", c["accent_soft"])], foreground=[("selected", c["text"])])
-    style.configure("K.Treeview.Heading", background=c["heading"], foreground=c["muted"])
-    style.map("K.Treeview.Heading", background=[("active", c["heading_active"])])
-    for prefix in ("K", "Pv"):
+    for prefix in ("K", "H"):  # H.* = prozor istorije
+        style.configure(f"{prefix}.Treeview", background=c["card"], fieldbackground=c["card"], foreground=c["text"])
+        style.map(f"{prefix}.Treeview", background=[("selected", c["accent_soft"])],
+                  foreground=[("selected", c["text"])])
+        style.configure(f"{prefix}.Treeview.Heading", background=c["heading"], foreground=c["muted"])
+        style.map(f"{prefix}.Treeview.Heading", background=[("active", c["heading_active"])])
+    for prefix in ("K", "Pv", "H"):
         style.configure(f"{prefix}.Horizontal.TProgressbar", troughcolor=c["trough"], background=c["accent"],
                         bordercolor=c["trough"], lightcolor=c["accent"], darkcolor=c["accent"])
         for orient in ("Vertical", "Horizontal"):

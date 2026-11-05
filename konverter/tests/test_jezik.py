@@ -211,8 +211,9 @@ def apply_replacements(folder: Path) -> list[str]:
     texts = {name: (folder / name).read_text(encoding="utf-8") for name in {r[0] for r in REPLACEMENTS}}
     for name, old, new, count in REPLACEMENTS:
         found = texts[name].count(old)
-        if found == 0 and re.search(r"^from i18n import t\b", texts[name], re.M):
-            continue
+        integrated = re.search(r"^from i18n import t\b", texts[name], re.M)
+        if integrated and (found == 0 or new.startswith(old) or new.endswith(old)):
+            continue  # zamena ili umetanje uz „sidro“ je već urađeno (sidro u integrisanom fajlu ostaje)
         if found != count:
             problems.append(f"{name}: očekivano {count}×, nađeno {found}×: {old[:70]!r}")
             continue
@@ -424,7 +425,7 @@ ui_common.setup_display(root)
 a = app_mod.App(root)
 out = {"title": root.title(), "go": a.btn_go.cget("text"), "status": a.status.cget("text"),
        "heading": a.tree.heading("file")["text"], "empty": a.empty.cget("text"), "hint": a.hint.cget("text"),
-       "lang": [l.cget("text") for l in a.lang_seg.labels.values()], "lang_value": a.lang_seg.value}
+       "lang": [lbl for _, lbl in i18n.choice_labels()], "lang_value": a.lang_choice}
 a._add_paths([str(src / "nepoznat.xyz")])
 out["skipped"] = a.status.cget("text")
 a._add_paths([str(src / "a.pdf")])
@@ -434,9 +435,9 @@ a._refresh_buttons()
 out["go2"] = a.btn_go.cget("text")
 restarts = []
 a._restart = lambda: restarts.append(i18n.language())
-a.lang_seg.select(lang)
+a._on_language(lang)          # izbor jezika je u Podešavanja → Izgled; čuvanje zove App._on_language
 out["restart_same"] = len(restarts)
-a.lang_seg.select("sr" if lang == "en" else "en")
+a._on_language("sr" if lang == "en" else "en")
 out["restart_other"] = len(restarts)
 out["settings"] = json.loads((src / "podesavanja.json").read_text(encoding="utf-8"))
 out["explain"] = cv.explain_dialog("Word", "Microsoft Office Activation Wizard")
@@ -505,7 +506,7 @@ def test_integration_copy():
     assert en["lang"] == ["Same as system", "Srpski", "English"] and en["lang_value"] == "en", en
     assert sr["lang"] == ["Kao sistem", "Srpski", "English"] and sr["lang_value"] == "sr", sr
     assert en["skipped"] == "Skipped 1 unsupported file." and sr["skipped"] == "Preskočen je 1 nepodržan fajl."
-    assert en["row"][1:] == ["PDF  →  Excel", "Waiting"] and sr["row"][2] == "Čeka", (en["row"], sr["row"])
+    assert en["row"][1:] == ["PDF  →  Excel", "all", "Waiting"] and sr["row"][3] == "Čeka", (en["row"], sr["row"])
     assert en["go2"] == "Convert"
     assert en["restart_same"] == 0 and en["restart_other"] == 1, en                     # isti jezik: bez restarta
     assert sr["restart_same"] == 0 and sr["restart_other"] == 1, sr

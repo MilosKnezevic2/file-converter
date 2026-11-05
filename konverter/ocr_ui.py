@@ -49,7 +49,7 @@ class OcrOptions(tk.Frame):
                      font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"]).pack(side="left", padx=(px(10), 0))
             return
         self.seg = Segmented(self, [("on", t("Prepoznaj tekst (OCR)")), ("off", t("Ostavi kao sliku"))],
-                             "on" if self.enabled else "off", self._on_toggle)
+                             "on" if self.enabled else "off", self._on_toggle)  # i18n: ne
         self.seg.pack(side="left", padx=(px(10), 0))
 
         self.lang_box = tk.Frame(self, bg=C["bg"])

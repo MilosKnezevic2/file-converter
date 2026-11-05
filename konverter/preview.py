@@ -508,6 +508,12 @@ class PreviewWindow:
                 self.renderer.open(i, side.path)
             elif side.kind is None:
                 side.state, side.message = "error", t("Pregled ovog formata nije podržan.")
+            elif side.kind == getattr(cv, "IMAGE", None):  # slika: privremeni PDF odmah, bez Office-a
+                try:
+                    self.renderer.open(i, office_to_pdf(None, side.path))
+                except Exception as e:
+                    log.exception("Pregled: slika %s", side.path)
+                    side.state, side.message = "error", str(e) or e.__class__.__name__
             elif (hit := cached_office_pdf(side.path)) is not None:
                 self.renderer.open(i, hit)
             else:

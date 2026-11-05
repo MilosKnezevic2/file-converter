@@ -106,7 +106,7 @@ class RuleDialog(tk.Toplevel):
 
         _label(wrap, t("Sačuvaj rezultat"), bold=True).pack(fill="x", pady=(px(14), 0))
         self.out_mode = Segmented(wrap, [("pored", t("Pored originala")), ("fascikla", t("U fasciklu"))],
-                                  "fascikla" if r.izlaz else "pored", lambda k: self._on_out())
+                                  "fascikla" if r.izlaz else "pored", lambda k: self._on_out())  # i18n: ne
         self.out_mode.pack(anchor="w", pady=(px(6), 0))
         self.out_row = tk.Frame(wrap, bg=C["card"])
         self.out = tk.StringVar(value=r.izlaz)

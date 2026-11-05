@@ -2,11 +2,13 @@
 
 Pokretanje: dvoklik na „Pokreni konverter.bat“ ili `pyw app.pyw`.
 Konverzija ide kroz batch_runner (Office redom u jednoj sesiji, ostalo u pomoćnim procesima).
+Ređe opcije su u prozoru „Podešavanja“; PDF alati, istorija i podešavanja su u traci gore desno.
 """
 
 from __future__ import annotations
 
 import ctypes
+import functools
 import os
 import queue
 import subprocess
@@ -23,13 +25,23 @@ import applog  # noqa: E402
 import batch_runner  # noqa: E402
 import cli  # noqa: E402
 import converter as cv  # noqa: E402
+import error_dialog  # noqa: E402
 import history  # noqa: E402
 import output_options as oo  # noqa: E402
 import page_range as pr  # noqa: E402
 import pdf_password  # noqa: E402
+import preview  # noqa: E402
+import settings_dialog  # noqa: E402
+import settings_sections  # noqa: E402
+import shortcuts  # noqa: E402
 import single_instance  # noqa: E402
+import theme  # noqa: E402
 import ui_common as ui  # noqa: E402
+import update_ui  # noqa: E402
+import watch_folder as wf  # noqa: E402
+import watch_ui  # noqa: E402
 from applog import log  # noqa: E402
+from page_range_ui import PagesCellEditor, PagesField  # noqa: E402
 from ui_common import C, FlatButton, Segmented, load_settings, px, save_settings, setup_display  # noqa: E402
 import i18n  # noqa: E402
 from i18n import t, tn  # noqa: E402
@@ -41,6 +53,10 @@ except Exception:  # bez drag & drop-a aplikacija i dalje radi preko dugmeta
 
 AUTOSTART_DELAY = 700       # ms bez novih fajlova iz Explorera pre nego što --odmah krene
 RETRY = ("waiting", "error", "cancelled", "skipped")   # stanja koja „Konvertuj“ (ponovo) obrađuje
+FINISHED = ("done", "error", "cancelled", "skipped")   # posle promene opcije red ponovo čeka
+
+# Segoe Fluent Icons / MDL2 Assets
+ICON_TOOLS, ICON_HISTORY, ICON_SETTINGS, ICON_HELP = "", "", "", ""
 
 
 @dataclass
@@ -53,8 +69,12 @@ class Item:
     message: str = ""
     trace: str = ""                 # traceback greške (za detalje greške)
     pages: str = ""                 # izabrane strane, "" = sve
-    image_fmt: str | None = None    # PDF → slike: png | jpg (iz komandne linije)
+    pages_custom: bool = False      # strane zadate baš za ovaj fajl (ne prate opšte polje)
+    page_count: int | None = None   # poznat samo za PDF
+    image_fmt: str | None = None    # PDF → slike: png | jpg (iz komandne linije ili pravila praćenja)
     started: float | None = None    # početak konverzije, za trajanje u istoriji
+    out_dir: Path | None = None     # samo za praćenje fascikli: izlaz iz pravila
+    watch_target: str | None = None  # cilj iz pravila praćenja; None = fajl nije iz praćenja
 
 
 class _PasswordPrompt:
@@ -82,6 +102,40 @@ class _PasswordPrompt:
         return password
 
 
+class _ToolButton(tk.Frame):
+    """Diskretno dugme u zaglavlju: ikonica i tekst bez okvira; podloga se vidi samo pod mišem."""
+
+    def __init__(self, master, glyph: str, text: str, command):
+        super().__init__(master, bg=C["bg"], cursor="hand2")
+        self.command = command
+        self.icon = None
+        if ui.ICON_FONT and glyph:
+            self.icon = tk.Label(self, text=glyph, font=(ui.ICON_FONT, 11), bg=C["bg"], fg=C["muted"],
+                                 cursor="hand2")
+            self.icon.pack(side="left", padx=(px(8), 0 if text else px(8)), pady=px(6))
+        if text or self.icon is None:
+            self.text = tk.Label(self, text=text or "?", font=(ui.FONT, 9), bg=C["bg"], fg=C["text"], cursor="hand2")
+            self.text.pack(side="left", padx=(px(6) if self.icon else px(10), px(10)), pady=px(6))
+        for w in (self, *self.winfo_children()):
+            w.bind("<Enter>", lambda e: self._paint(True))
+            w.bind("<Leave>", lambda e: self.after_idle(self._leave))
+            w.bind("<Button-1>", lambda e: self.command())
+
+    def _leave(self):
+        try:
+            w = self.winfo_containing(*self.winfo_pointerxy())
+        except (KeyError, tk.TclError):
+            w = None
+        self._paint(w is self or (w is not None and w.master is self))
+
+    def _paint(self, hover: bool):
+        bg = C["accent_soft"] if hover else C["bg"]
+        for w in (self, *self.winfo_children()):
+            w.configure(bg=bg)
+        if self.icon is not None:
+            self.icon.configure(fg=C["accent"] if hover else C["muted"])
+
+
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -97,23 +151,47 @@ class App:
         self.test_password: str | None = None  # --lozinka u --samotest režimu
         self.out_opts = oo.OutputOptions()
         self.batch_results: list[Path] = []
+        self.tray = None                       # ikonica pored sata (--pozadina sa pystray-om)
+        self.background = False
+        self._quitting = False
 
         s = load_settings()
         self.pdf_target = s.get("pdf_target", cv.WORD)
-        if self.pdf_target not in (cv.WORD, cv.PPT, cv.EXCEL):  # „Slike“ dobijaju svoje dugme u koraku 2
+        if self.pdf_target not in (cv.WORD, cv.PPT, cv.EXCEL, cv.IMAGES):
             self.pdf_target = cv.WORD
         self.ppt_mode = s.get("ppt_mode", cv.PPT_EDITABLE)
+        if self.ppt_mode not in (cv.PPT_EDITABLE, cv.PPT_IMAGES):
+            self.ppt_mode = cv.PPT_EDITABLE
+        self.excel_mode = s.get("excel_mode", "sheets")
+        if self.excel_mode not in ("sheets", "one", "pick"):
+            self.excel_mode = "sheets"
+        img = self._image_opts(s)
+        self.img_fmt, self.img_dpi, self.img_page = img["fmt"], img["dpi"], img["page"]
+        self.img_merge = tk.BooleanVar(value=bool(s.get("slike_merge", True)))
         self.out_mode = tk.StringVar(value=s.get("out_mode", "same"))
         self.out_dir = s.get("out_dir", str(Path.home() / "Documents"))
+        self.lang_choice = i18n.choice_from(s)
+
+        # Praćenje fascikli: stanje pored podešavanja (testovi preusmeravaju oba)
+        self.watcher = wf.Watcher(enqueue=lambda p, tg, od: self.events.put(("pracenje", p, tg, od)),
+                                  state_file=ui.SETTINGS_FILE.parent / "pracenje.json")
+        settings_sections.register()
+        settings_dialog.register_section(t("Praćenje fascikli"), watch_ui.WatchSection)
+        settings_dialog.register_section(t("Ažuriranje"),
+                                         update_ui.section_factory(self._quit_for_update, self._update_blocker))
+        settings_sections.register_last()
 
         root.title(t("Konverter fajlova"))
         root.configure(bg=C["bg"])
-        w, h = min(px(900), int(root.winfo_screenwidth() * 0.9)), min(px(720), int(root.winfo_screenheight() * 0.88))
+        w, h = min(px(900), int(root.winfo_screenwidth() * 0.9)), min(px(760), int(root.winfo_screenheight() * 0.88))
         root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{max(0, (root.winfo_screenheight() - h) // 2 - px(20))}")
-        root.minsize(px(720), px(560))
+        root.minsize(px(720), px(620))
         self._build()
+        self.shortcuts = self.shortcut_actions()
+        shortcuts.bind_shortcuts(root, self.shortcuts)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(150, self._poll)
+        root.after(1000, self._apply_watch)
 
     # ------------------------------------------------------------------ UI
 
@@ -122,14 +200,26 @@ class App:
         wrap = tk.Frame(r, bg=C["bg"], padx=px(24), pady=px(18))
         wrap.pack(fill="both", expand=True)
 
+        # Zaglavlje: naslov levo, traka sa prozorima desno
         head = tk.Frame(wrap, bg=C["bg"])
         head.pack(fill="x")
-        tk.Label(head, text=t("Konverter fajlova"), font=(ui.FONT_TITLE, 18), bg=C["bg"], fg=C["text"]).pack(anchor="w")
-        tk.Label(head, text=t("PDF ⇄ Word · PowerPoint · Excel  —  sve se radi lokalno, na tvom računaru"),
-                 font=(ui.FONT, 10), bg=C["bg"], fg=C["muted"]).pack(anchor="w", pady=(px(2), 0))
+        head.columnconfigure(0, weight=1)
+        tk.Label(head, text=t("Konverter fajlova"), font=(ui.FONT_TITLE, 18), bg=C["bg"],
+                 fg=C["text"]).grid(row=0, column=0, sticky="w")
+        bar = tk.Frame(head, bg=C["bg"])
+        bar.grid(row=0, column=1, sticky="e")
+        self.btn_tools = _ToolButton(bar, ICON_TOOLS, t("PDF alati"), self._open_tools)
+        self.btn_history = _ToolButton(bar, ICON_HISTORY, t("Istorija"), self._open_history)
+        self.btn_settings = _ToolButton(bar, ICON_SETTINGS, t("Podešavanja"), self._open_settings)
+        self.btn_help = _ToolButton(bar, ICON_HELP, "", self._show_shortcuts)
+        for b in (self.btn_tools, self.btn_history, self.btn_settings, self.btn_help):
+            b.pack(side="left", padx=(px(2), 0))
+        tk.Label(head, text=t("PDF ⇄ Word · PowerPoint · Excel · slike  —  sve se radi lokalno, na tvom računaru"),
+                 font=(ui.FONT, 10), bg=C["bg"], fg=C["muted"]).grid(row=1, column=0, columnspan=2, sticky="w",
+                                                                     pady=(px(2), 0))
 
         # Zona za prevlačenje
-        self.drop = tk.Canvas(wrap, height=px(124), bg=C["bg"], highlightthickness=0, cursor="hand2")
+        self.drop = tk.Canvas(wrap, height=px(112), bg=C["bg"], highlightthickness=0, cursor="hand2")
         self.drop.pack(fill="x", pady=(px(14), px(14)))
         self.drop.bind("<Configure>", lambda e: self._draw_drop(False))
         self.drop.bind("<Button-1>", lambda e: self._pick_files())
@@ -139,51 +229,93 @@ class App:
             self.drop.dnd_bind("<<DropLeave>>", lambda e: (self._draw_drop(False), e.action)[1])
             self.drop.dnd_bind("<<Drop>>", self._on_drop)
 
-        # Opcije
+        # Cilj za PDF levo, strane desno (poruka polja raste ulevo, pa se polje ne pomera dok se kuca)
         opts = tk.Frame(wrap, bg=C["bg"])
         opts.pack(fill="x")
         tk.Label(opts, text=t("PDF pretvori u:"), font=(ui.FONT, 10, "bold"), bg=C["bg"], fg=C["text"]).pack(side="left")
-        self.segment = Segmented(opts, [(cv.WORD, "Word"), (cv.PPT, "PowerPoint"), (cv.EXCEL, "Excel")],
-                                 self.pdf_target, self._on_target_change)
+        self.segment = Segmented(opts, [(cv.WORD, "Word"), (cv.PPT, "PowerPoint"), (cv.EXCEL, "Excel"),
+                                        (cv.IMAGES, t("Slike"))], self.pdf_target, self._on_target_change)
         self.segment.pack(side="left", padx=(px(10), 0))
-        # Samo za PowerPoint: izmenjivi elementi ili verne slike strana
-        self.ppt_box = tk.Frame(opts, bg=C["bg"])
-        tk.Label(self.ppt_box, text=t("Slajdovi:"), font=(ui.FONT, 10, "bold"), bg=C["bg"],
-                 fg=C["text"]).pack(side="left", padx=(px(22), 0))
+        self.pages_msg = tk.Label(opts, text="", font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], anchor="e")
+        self.pages_error: str | None = None
+        self.pages_field = PagesField(opts, on_change=self._on_pages_change, width=10, msg=self.pages_msg,
+                                      on_paint=self._on_pages_paint)
+        self.pages_field.pack(side="right")
+        self.pages_msg.pack(side="right", fill="x", expand=True, padx=(px(12), px(8)))
+
+        # Dodatne opcije izabranog cilja (red se vidi samo kad ih cilj ima)
+        self.ctx = tk.Frame(wrap, bg=C["bg"])
+        self.ppt_box = self._option_box(t("Slajdovi:"))
         self.ppt_seg = Segmented(self.ppt_box, [(cv.PPT_EDITABLE, t("Izmenjivi")), (cv.PPT_IMAGES, t("Kao slike"))],
                                  self.ppt_mode, self._on_ppt_mode_change)
         self.ppt_seg.pack(side="left", padx=(px(10), 0))
-        self.hint =tk.Label(wrap, text="", font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], justify="left", anchor="w")
+        self.excel_box = self._option_box(t("Tabele:"))
+        self.excel_seg = Segmented(self.excel_box, [("sheets", t("Svaka u svoj list")), ("one", t("Sve u jedan list")),
+                                                    ("pick", t("Biram koje"))],
+                                   self.excel_mode, self._on_excel_mode_change)
+        self.excel_seg.pack(side="left", padx=(px(10), 0))
+        self.img_box = self._option_box(t("Format:"))
+        self.img_fmt_seg = Segmented(self.img_box, [("png", "PNG"), ("jpg", "JPG")], self.img_fmt,
+                                     lambda v: self._on_image_option("slike_fmt", v))
+        self.img_fmt_seg.pack(side="left", padx=(px(10), 0))
+        tk.Label(self.img_box, text=t("Rezolucija:"), font=(ui.FONT, 10, "bold"), bg=C["bg"],
+                 fg=C["text"]).pack(side="left", padx=(px(22), 0))
+        self.img_dpi_seg = Segmented(self.img_box, [("96", "96 dpi"), ("150", "150 dpi"), ("300", "300 dpi")],  # i18n: ne
+                                     str(self.img_dpi), lambda v: self._on_image_option("slike_dpi", int(v)))
+        self.img_dpi_seg.pack(side="left", padx=(px(10), 0))
+
+        # Slike → PDF: vidi se samo kad u listi ima slika
+        self.img_row = tk.Frame(wrap, bg=C["bg"])
+        tk.Label(self.img_row, text=t("Slike u PDF:"), font=(ui.FONT, 10, "bold"), bg=C["bg"],
+                 fg=C["text"]).pack(side="left")
+        self.img_page_seg = Segmented(self.img_row, [("prilagodi", t("Veličina slike")), ("A4", "A4"),
+                                                     ("Letter", "Letter")],  # i18n: ne
+                                      self.img_page, lambda v: self._on_image_option("slike_page", v))
+        self.img_page_seg.pack(side="left", padx=(px(10), 0))
+        tk.Checkbutton(self.img_row, text=t("Spoji u jedan PDF"), variable=self.img_merge,
+                       command=lambda: self._on_image_option("slike_merge", bool(self.img_merge.get())),
+                       font=(ui.FONT, 10), bg=C["bg"], fg=C["text"], activebackground=C["bg"],
+                       selectcolor=C["card"], cursor="hand2").pack(side="left", padx=(px(16), 0))
+
+        self.hint = tk.Label(wrap, text="", font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], justify="left", anchor="w")
         self.hint.pack(fill="x", pady=(px(8), 0))
         self.hint.bind("<Configure>", lambda e: self.hint.configure(wraplength=e.width))
+        import stamp_ui
+
+        self.stamp_badge = stamp_ui.AfterConvertBadge(wrap, lambda: self._open_tools(tool="zig"))
+        self._refresh_badge()
         self._update_hint()
 
         # Lista fajlova
         card = tk.Frame(wrap, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
         card.pack(fill="both", expand=True, pady=(px(12), 0))
+        self.card = card
         style = ttk.Style()
         style.theme_use("clam")
         style.configure("K.Treeview", background=C["card"], fieldbackground=C["card"], foreground=C["text"],
                         rowheight=px(30), font=(ui.FONT, 10), borderwidth=0)
-        style.configure("K.Treeview.Heading", background="#F0F2F7", foreground=C["muted"],
+        style.configure("K.Treeview.Heading", background=C.get("heading", "#F0F2F7"), foreground=C["muted"],
                         font=(ui.FONT, 8, "bold"), relief="flat", padding=(px(8), px(5)))
         style.map("K.Treeview", background=[("selected", C["accent_soft"])])
-        style.map("K.Treeview.Heading", background=[("active", "#E6E9F1")])
+        style.map("K.Treeview.Heading", background=[("active", C.get("heading_active", "#E6E9F1"))])
         style.layout("K.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
-        style.configure("K.Horizontal.TProgressbar", troughcolor="#E3E7F0", background=C["accent"],
-                        bordercolor="#E3E7F0", lightcolor=C["accent"], darkcolor=C["accent"], thickness=px(6))
-        style.configure("K.Vertical.TScrollbar", background="#E3E7F0", troughcolor=C["card"], bordercolor=C["card"],
-                        arrowcolor=C["muted"], lightcolor="#E3E7F0", darkcolor="#E3E7F0")
+        trough = C.get("trough", "#E3E7F0")
+        style.configure("K.Horizontal.TProgressbar", troughcolor=trough, background=C["accent"],
+                        bordercolor=trough, lightcolor=C["accent"], darkcolor=C["accent"], thickness=px(6))
+        style.configure("K.Vertical.TScrollbar", background=trough, troughcolor=C["card"], bordercolor=C["card"],
+                        arrowcolor=C["muted"], lightcolor=trough, darkcolor=trough)
 
         # Mala početna visina: lista dobija sav preostali prostor, a dugmad ispod ostaju vidljiva
-        self.tree = ttk.Treeview(card, columns=("file", "conv", "status"), show="headings", style="K.Treeview",
-                                 selectmode="extended", height=4)
+        self.tree = ttk.Treeview(card, columns=("file", "conv", "pages", "status"), show="headings",
+                                 style="K.Treeview", selectmode="extended", height=3)
         self.tree.heading("file", text=t("FAJL"), anchor="w")
         self.tree.heading("conv", text=t("KONVERZIJA"), anchor="w")
+        self.tree.heading("pages", text=t("STRANE"), anchor="w")
         self.tree.heading("status", text=t("STATUS"), anchor="w")
-        self.tree.column("file", width=px(280), anchor="w")
-        self.tree.column("conv", width=px(160), anchor="w", stretch=False)
-        self.tree.column("status", width=px(300), anchor="w")
+        self.tree.column("file", width=px(250), anchor="w")
+        self.tree.column("conv", width=px(150), anchor="w", stretch=False)
+        self.tree.column("pages", width=px(80), anchor="w", stretch=False)
+        self.tree.column("status", width=px(260), anchor="w")
         self.tree.tag_configure("done", foreground=C["ok"])
         self.tree.tag_configure("error", foreground=C["err"])
         self.tree.tag_configure("working", foreground=C["work"])
@@ -196,34 +328,47 @@ class App:
         self.empty = tk.Label(card, text=t("Još nema fajlova. Prevuci ih gore ili klikni na polje."),
                               font=(ui.FONT, 10), bg=C["card"], fg=C["muted"])
         self.empty.place(relx=0.5, rely=0.55, anchor="center")
-        self.tree.bind("<Double-1>", self._open_selected)
-        self.tree.bind("<Delete>", lambda e: self._remove_selected())
+        # Dvoklik na ćeliju STRANE menja strane, dvoklik bilo gde drugde otvara pregled; Enter otvara fajl
+        self.pages_editor = PagesCellEditor(
+            self.tree, "pages",
+            get=lambda iid: (self._item_by_iid(iid).pages, self._item_by_iid(iid).page_count),
+            set=self._set_item_pages,
+            on_other_double=self._preview_selected,
+            can_edit=self._can_edit_pages,
+        )
+        self.tree.bind("<Button-3>", self._row_menu)         # posle PagesCellEditor: zajednički meni reda
+        self.tree.bind("<Shift-F10>", self._row_menu)
+        self.tree.bind("<App>", self._row_menu)
+        self.tree.bind("<Return>", self._open_from_key)
+        self.tree.bind("<KP_Enter>", self._open_from_key)
         self.tree.bind("<<TreeviewSelect>>", self._show_detail)
         if TkinterDnD:
             self.tree.drop_target_register(DND_FILES)
             self.tree.dnd_bind("<<Drop>>", self._on_drop)
 
         self.detail = tk.Label(wrap, text="", font=(ui.FONT, 9), bg=C["bg"], fg=C["err"], justify="left", anchor="w")
-        self.detail.pack(fill="x", pady=(px(6), 0))
+        # Detalj, „Sačuvaj“ i dno se pakuju pre liste (side=bottom), pa se na malom prozoru skuplja lista
+        self.detail.pack(side="bottom", fill="x", pady=(px(6), 0), before=card)
         self.detail.bind("<Configure>", lambda e: self.detail.configure(wraplength=e.width))
 
         # Gde čuvati
         out = tk.Frame(wrap, bg=C["bg"])
-        out.pack(fill="x", pady=(px(6), 0))
+        out.pack(side="bottom", fill="x", pady=(px(6), 0), before=self.detail)
+        self.out_row = out
         tk.Label(out, text=t("Sačuvaj:"), font=(ui.FONT, 10, "bold"), bg=C["bg"], fg=C["text"]).pack(side="left")
         for val, txt in (("same", t("pored originala")), ("custom", t("u fasciklu"))):
             tk.Radiobutton(out, text=txt, value=val, variable=self.out_mode, command=self._save,
                            font=(ui.FONT, 10), bg=C["bg"], fg=C["text"], activebackground=C["bg"],
                            selectcolor=C["card"], cursor="hand2").pack(side="left", padx=(px(10), 0))
         self.out_label = tk.Label(out, text="", font=(ui.FONT, 9, "underline"), bg=C["bg"], fg=C["accent"],
-                                  cursor="hand2")
-        self.out_label.pack(side="left", padx=(px(4), 0))
+                                  cursor="hand2", anchor="w")
+        self.out_label.pack(side="left", padx=(px(4), 0), fill="x", expand=True)
         self.out_label.bind("<Button-1>", lambda e: self._pick_out_dir())
         self._update_out_label()
 
         # Dno: napredak i dugmad
         bottom = tk.Frame(wrap, bg=C["bg"])
-        bottom.pack(fill="x", pady=(px(12), 0))
+        bottom.pack(side="bottom", fill="x", pady=(px(12), 0), before=out)
         left = tk.Frame(bottom, bg=C["bg"])
         left.pack(side="left", fill="x", expand=True)
         self.status = tk.Label(left, text=t("Spremno."), font=(ui.FONT, 10), bg=C["bg"], fg=C["muted"], anchor="w")
@@ -237,24 +382,32 @@ class App:
         self.btn_folder.pack(side="right", padx=(0, px(8)))
         self.btn_clear = FlatButton(bottom, t("Očisti listu"), self._clear)
         self.btn_clear.pack(side="right", padx=(0, px(8)))
+        self.btn_preview = FlatButton(bottom, t("Pregled"), self._preview_selected)
+        self.btn_preview.pack(side="right", padx=(0, px(8)))
         self._refresh_buttons()
+
+    def _option_box(self, label: str) -> tk.Frame:
+        box = tk.Frame(self.ctx, bg=C["bg"])
+        tk.Label(box, text=label, font=(ui.FONT, 10, "bold"), bg=C["bg"], fg=C["text"]).pack(side="left")
+        return box
 
     def _draw_drop(self, active: bool):
         cnv = self.drop
         cnv.delete("all")
+        cnv.configure(bg=C["bg"])
         w, h = cnv.winfo_width(), cnv.winfo_height()
         fill = C["accent_soft"] if active else C["card"]
         b = px(2)
-        self._round_rect(cnv, b, b, w - b, h - b, px(14), fill=fill, outline=C["accent"] if active else "#B8C2D8",
-                         dash=(6, 4), width=b)
+        self._round_rect(cnv, b, b, w - b, h - b, px(14), fill=fill,
+                         outline=C["accent"] if active else C.get("dash", "#B8C2D8"), dash=(6, 4), width=b)
         cy = h / 2
         if ui.ICON_FONT:
-            cnv.create_text(w / 2, cy - px(28), text="", font=(ui.ICON_FONT, 18), fill=C["accent"])  # Upload
+            cnv.create_text(w / 2, cy - px(26), text="", font=(ui.ICON_FONT, 18), fill=C["accent"])  # Upload
         else:
-            cnv.create_text(w / 2, cy - px(28), text="↑", font=(ui.FONT, 18, "bold"), fill=C["accent"])
+            cnv.create_text(w / 2, cy - px(26), text="↑", font=(ui.FONT, 18, "bold"), fill=C["accent"])
         cnv.create_text(w / 2, cy + px(6), text=t("Prevuci fajlove ovde ili klikni da ih izabereš"),
                         font=(ui.FONT, 11, "bold"), fill=C["text"])
-        cnv.create_text(w / 2, cy + px(30), text=t("PDF · Word · PowerPoint · Excel  (može i cela fascikla)"),
+        cnv.create_text(w / 2, cy + px(28), text=t("PDF · Word · PowerPoint · Excel · slike  (može i cela fascikla)"),
                         font=(ui.FONT, 9), fill=C["muted"])
 
     @staticmethod
@@ -264,22 +417,44 @@ class App:
         return cnv.create_polygon(pts, smooth=True, **kw)
 
     def _update_hint(self):
-        hints = {
-            cv.WORD: t("Word prepoznaje pasuse, naslove, oblike i tabele, pa sve odmah možeš da menjaš."),
-            cv.EXCEL: t("Svaka tabela ide u poseban list, a brojevi postaju pravi brojevi (i „1.234,56“ i „1,234.56“)."),
-        }
-        if self.ppt_mode == cv.PPT_EDITABLE:
-            hints[cv.PPT] = t("Tekst, oblici, strelice i tabele postaju pravi PowerPoint elementi koje možeš da menjaš; "
-                             "slike i prelivi ostaju slike.")
+        target = self.pdf_target
+        if target == cv.PPT:
+            text = (t("Tekst, oblici, spojnice, tabele i stubičasti grafikoni postaju pravi PowerPoint elementi "
+                      "koje možeš da menjaš; slike i prelivi ostaju slike.") if self.ppt_mode == cv.PPT_EDITABLE
+                    else t("Svaka strana postaje slika na slajdu: izgleda identično, ali se ne može menjati."))
+        elif target == cv.EXCEL:
+            text = {
+                "sheets": t("Svaka tabela ide u poseban list, a brojevi postaju pravi brojevi (i „1.234,56“ i „1,234.56“)."),
+                "one": t("Sve tabele idu u jedan list, sa naslovom i praznim redom između. Brojevi postaju pravi brojevi."),
+                "pick": t("Posle klika na „Konvertuj“ dobijaš spisak pronađenih tabela i biraš koje idu u Excel."),
+            }[self.excel_mode]
+        elif target == cv.IMAGES:
+            text = t("Svaka strana PDF-a postaje posebna slika (ime_str-001.png …) u izabranoj rezoluciji.")
         else:
-            hints[cv.PPT] = t("Svaka strana postaje slika na slajdu: izgleda identično, ali se ne može menjati.")
-        if self.pdf_target == cv.PPT:
-            self.ppt_box.pack(side="left")
+            text = t("Word prepoznaje pasuse, naslove, oblike i tabele, pa sve odmah možeš da menjaš.")
+        if self.pages_error:  # duga poruka ne staje pored polja „Strane“, pa ide ovde (crveno)
+            self.hint.configure(text=t("Strane: {err}", err=self.pages_error), fg=C["err"])
         else:
-            self.ppt_box.pack_forget()
-        hints[cv.IMAGES] = t("Svaka strana PDF-a postaje posebna slika (ime_str-001.png …) u izabranoj rezoluciji.")
-        self.hint.configure(text=hints.get(self.pdf_target, "") + "   "
-                            + t("Word, PowerPoint i Excel fajlovi uvek idu u PDF."))
+            self.hint.configure(text=text + "   " + t("Word, PowerPoint, Excel i slike uvek idu u PDF."),
+                                fg=C["muted"])
+        boxes = {cv.PPT: self.ppt_box, cv.EXCEL: self.excel_box, cv.IMAGES: self.img_box}
+        for key, box in boxes.items():
+            if key == target:
+                box.pack(side="left")
+            else:
+                box.pack_forget()
+        if target in boxes:
+            if not self.ctx.winfo_manager():
+                below = self.img_row if self.img_row.winfo_manager() else self.hint
+                self.ctx.pack(fill="x", pady=(px(10), 0), before=below)
+        else:
+            self.ctx.pack_forget()
+
+    def _refresh_badge(self):
+        """Oznaka „Posle konverzije u PDF: …“ (vodeni žig, brojevi, zaštita) ispod saveta."""
+        self.stamp_badge.pack_forget()
+        if self.stamp_badge.refresh():
+            self.stamp_badge.pack(fill="x", pady=(px(4), 0), after=self.hint)
 
     def _update_out_label(self):
         d = self.out_dir
@@ -295,9 +470,17 @@ class App:
             title=t("Izaberi fajlove"),
             filetypes=[(t("Podržani fajlovi"), " ".join(f"*{e}" for e in sorted(cv.SUPPORTED_EXT))),
                        ("PDF", "*.pdf"), ("Word", "*.docx *.doc *.rtf *.odt"),
-                       ("PowerPoint", "*.pptx *.ppt *.odp"), ("Excel", "*.xlsx *.xls *.xlsm *.csv *.ods")],
+                       ("PowerPoint", "*.pptx *.ppt *.odp"), ("Excel", "*.xlsx *.xls *.xlsm *.csv *.ods"),
+                       (t("Slike"), "*.jpg *.jpeg *.png *.bmp *.gif *.tif *.tiff *.webp *.heic *.heif")],
         )
         self._add_paths(files)
+
+    def _pick_folder(self):
+        if self._busy():
+            return
+        d = filedialog.askdirectory(title=t("Izaberi fasciklu sa fajlovima"))
+        if d:
+            self._add_paths([d])
 
     def _on_drop(self, event):
         self._draw_drop(False)
@@ -305,9 +488,11 @@ class App:
             self._add_paths(self.root.tk.splitlist(event.data))
         return event.action
 
-    def _add_paths(self, paths, opts: cli.Options | None = None, pages: str = ""):
-        """opts: cilj iz komandne linije (--u) po fajlu; pages: strane za nove stavke."""
-        known = {it.path for it in self.items}
+    def _add_paths(self, paths, opts: cli.Options | None = None, pages: str | None = None):
+        """opts: cilj iz komandne linije (--u) po fajlu; pages: strane za nove stavke (inače polje „Strane“)."""
+        if pages is None:
+            pages = self.pages_field.get() if self.pages_field.ok else ""
+        known = {it.path for it in self.items if not it.watch_target}
         skipped = 0
         for p in paths:
             p = Path(p)
@@ -322,15 +507,21 @@ class App:
                 f = f.resolve()
                 if f in known:
                     continue
-                it = Item(path=f, target=target, pages=self._normalized(pages))
+                it = Item(path=f, target=target, pages="" if cv.kind_of(f) == cv.IMAGE else self._normalized(pages))
                 if target in cli.IMAGE_TARGETS:  # „u slike (PNG)“ iz menija → cilj „Slike“ u tom formatu
                     it.image_fmt, it.target = target, cv.IMAGES
+                if cv.kind_of(f) == cv.PDF:
+                    try:
+                        it.page_count = pr.pdf_page_count(f)
+                    except Exception:
+                        pass  # šifrovan ili oštećen: pravu grešku javlja konverzija
                 it.iid = self.tree.insert("", "end", values=self._row(it))
                 self.items.append(it)
                 known.add(f)
         if skipped:
             self.status.configure(text=tn(skipped, "Preskočen je {n} nepodržan fajl.", "Preskočena su {n} nepodržana fajla.",
                                          "Preskočeno je {n} nepodržanih fajlova."))
+        self._update_page_count()
         self._refresh_buttons()
 
     @staticmethod
@@ -354,31 +545,58 @@ class App:
             "cancelled": t("Otkazano"),
             "skipped": t("Preskočeno — {name} već postoji", name=it.message) if it.message else t("Preskočeno"),
         }[it.status]
-        return (it.path.name, conv, status)
+        pages = "—" if cv.kind_of(it.path) == cv.IMAGE else (it.pages or t("sve"))
+        return (it.path.name, conv, pages, status)
 
     def _update_row(self, it: Item):
         self.tree.item(it.iid, values=self._row(it), tags=(it.status,))
+
+    def _reset(self, it: Item):
+        it.status, it.result, it.message, it.trace = "waiting", None, "", ""
+        self._update_row(it)
+
+    def _set_setting(self, key: str, value):
+        """Jedan ključ odmah u podesavanja.json (ostali ključevi ostaju)."""
+        if not self.self_test:
+            save_settings({**load_settings(), key: value})
 
     def _on_target_change(self, key):
         self.pdf_target = key
         self._update_hint()
         for it in self.items:
-            if cv.kind_of(it.path) == cv.PDF and it.status in RETRY + ("done",):
-                if it.target != key:
-                    it.target, it.status, it.result, it.message, it.image_fmt = key, "waiting", None, "", None
-                self._update_row(it)
+            if cv.kind_of(it.path) == cv.PDF and not it.watch_target and it.status in RETRY + ("done",):
+                if it.target != key or it.image_fmt:
+                    it.target, it.image_fmt = key, None
+                    self._reset(it)
         self._save()
+        self._refresh_buttons()
+
+    def _reset_finished(self, match):
+        """Posle promene opcije gotovi redovi na koje opcija utiče mogu ponovo."""
+        for it in self.items:
+            if match(it) and it.status in FINISHED and not it.watch_target:
+                self._reset(it)
         self._refresh_buttons()
 
     def _on_ppt_mode_change(self, mode):
         self.ppt_mode = mode
         self._update_hint()
-        for it in self.items:  # već konvertovani PDF → PowerPoint mogu ponovo, u novom režimu
-            if it.target == cv.PPT and it.status in ("done", "error", "cancelled", "skipped"):
-                it.status, it.result, it.message = "waiting", None, ""
-                self._update_row(it)
         self._save()
-        self._refresh_buttons()
+        self._reset_finished(lambda it: it.target == cv.PPT)
+
+    def _on_excel_mode_change(self, mode):
+        self.excel_mode = mode
+        self._set_setting("excel_mode", mode)
+        self._update_hint()
+        self._reset_finished(lambda it: it.target == cv.EXCEL)
+
+    def _on_image_option(self, key: str, value):
+        setattr(self, {"slike_fmt": "img_fmt", "slike_dpi": "img_dpi", "slike_page": "img_page"}.get(key, "_x"), value)
+        self._set_setting(key, value)
+        if key in ("slike_fmt", "slike_dpi"):
+            self._reset_finished(lambda it: it.target == cv.IMAGES and not it.image_fmt)
+        else:
+            self._reset_finished(lambda it: cv.kind_of(it.path) == cv.IMAGE)
 
     def _pick_out_dir(self):
         d = filedialog.askdirectory(title=t("Gde da sačuvam konvertovane fajlove?"), initialdir=self.out_dir)
@@ -395,50 +613,162 @@ class App:
         save_settings({**load_settings(), "pdf_target": self.pdf_target, "ppt_mode": self.ppt_mode,
                        "out_mode": self.out_mode.get(), "out_dir": self.out_dir})
 
+    # ------------------------------------------------------------------ strane
+
+    def _can_edit_pages(self, iid: str) -> bool:
+        it = self._item_by_iid(iid)
+        return it is not None and not self._busy() and cv.kind_of(it.path) != cv.IMAGE
+
+    def _set_item_pages(self, iid: str, text: str):
+        it = self._item_by_iid(iid)
+        if it is None:
+            return
+        it.pages, it.pages_custom = text, True
+        if it.status != "working":
+            self._reset(it)
+        self._refresh_buttons()
+
+    def _on_pages_change(self, text: str, ok: bool):
+        if not ok:
+            return  # zadržava se poslednja ispravna vrednost; polje već pokazuje grešku
+        text = pr.normalize(text)
+        for it in self.items:
+            if (not it.pages_custom and not it.watch_target and it.pages != text and it.status != "working"
+                    and cv.kind_of(it.path) != cv.IMAGE):
+                it.pages = text
+                self._reset(it)
+        self._refresh_buttons()
+
+    def _on_pages_paint(self, err: str | None, note: str):
+        self.pages_msg.configure(text="" if err else note, fg=C["muted"])
+        if err != self.pages_error:
+            self.pages_error = err
+            if hasattr(self, "hint"):
+                self._update_hint()
+
+    def _update_page_count(self):
+        counts = {i.page_count for i in self.items if cv.kind_of(i.path) != cv.IMAGE}
+        self.pages_field.set_page_count(counts.pop() if len(counts) == 1 else None)
+
+    # ------------------------------------------------------------------ lista
+
     def _remove_selected(self):
         if self._busy():
             return
         sel = set(self.tree.selection())
-        for it in [i for i in self.items if i.iid in sel]:
+        removed = [i for i in self.items if i.iid in sel]
+        for it in removed:
             self.tree.delete(it.iid)
             self.items.remove(it)
+        self._forget_watched(removed)
+        self._update_page_count()
         self._refresh_buttons()
+        self._show_detail()
 
     def _clear(self):
         if self._busy():
             return
+        self._forget_watched(self.items)
         self.tree.delete(*self.tree.get_children())
         self.items.clear()
         self.progress["value"] = 0
         self.detail.configure(text="")
         self.status.configure(text=t("Spremno."))
+        self._update_page_count()
         self._refresh_buttons()
+
+    def _forget_watched(self, items):
+        # Posao iz praćenja koji nije urađen se otpisuje (inače bi se vratio pri sledećem pokretanju)
+        for it in list(items):
+            if it.watch_target and it.status != "done":
+                self.watcher.finished(it.path, None, False, it.watch_target)
+
+    def _item_by_iid(self, iid: str) -> Item | None:
+        return next((i for i in self.items if i.iid == iid), None)
 
     def _selected_item(self) -> Item | None:
         sel = self.tree.selection()
-        return next((i for i in self.items if sel and i.iid == sel[0]), None)
+        return self._item_by_iid(sel[0]) if sel else None
 
     def _show_detail(self, _=None):
         it = self._selected_item()
         if it and it.status == "error":
-            self.detail.configure(text=f"{it.path.name}: {it.message}", fg=C["err"])
+            self.detail.configure(text=t("{name}: {msg}   (desni klik: detalji greške)", name=it.path.name,
+                                         msg=it.message), fg=C["err"])
         elif it and it.result:
-            self.detail.configure(text=t("Sačuvano: {path}   (dvoklik otvara fajl)", path=it.result), fg=C["muted"])
+            self.detail.configure(text=t("Sačuvano: {path}   (dvoklik: pregled, Enter: otvori fajl)", path=it.result),
+                                  fg=C["muted"])
         else:
             self.detail.configure(text="")
+        self.btn_preview.set_enabled(it is not None)
+
+    def _open_from_key(self, event):
+        if int(getattr(event, "state", 0) or 0) & 0x0004:  # Ctrl+Enter je „Konvertuj“ (prečica)
+            return None
+        self._open_selected()
+        return "break"
 
     def _open_selected(self, _=None):
         it = self._selected_item()
-        if it and it.result and it.result.exists():
-            os.startfile(it.result)
-        elif it:
-            os.startfile(it.path)
+        try:
+            if it and it.result and it.result.exists():
+                os.startfile(it.result)
+            elif it:
+                os.startfile(it.path)
+        except OSError as e:
+            self.detail.configure(text=t("Fajl ne može da se otvori: {err}", err=e), fg=C["err"])
+
+    def _preview_selected(self, _=None):
+        it = self._selected_item()
+        if it is not None:
+            result = it.result if it.status == "done" and it.result and it.result.exists() else None
+            preview.open_preview(self.root, it.path, result)
+        return "break"
+
+    def _row_menu(self, event=None):
+        """Desni klik (i Shift+F10 / taster Menu): pregled, otvaranje, strane, detalji greške."""
+        if event is not None and getattr(event, "num", None) == 3:   # miš; inače tastatura
+            iid, x, y = self.tree.identify_row(event.y), event.x_root, event.y_root
+        else:
+            iid = self.tree.focus() or (self.tree.selection() or ("",))[0]
+            box = self.tree.bbox(iid) if iid else ""
+            x = self.tree.winfo_rootx() + (box[0] + px(30) if box else px(30))
+            y = self.tree.winfo_rooty() + (box[1] + box[3] if box else px(30))
+        it = self._item_by_iid(iid) if iid else None
+        if it is None:
+            return "break"
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+        self.tree.focus(iid)
+        busy = self._busy()
+        editable = [i for i in self.tree.selection() if self._can_edit_pages(i)]
+        m = tk.Menu(self.tree, tearoff=0, font=(ui.FONT, 10))
+        if error_dialog.add_error_items(m, it, self.root):
+            m.add_separator()
+        m.add_command(label=t("Pregled"), accelerator=t("Razmak"), command=self._preview_selected)
+        m.add_command(label=t("Otvori fajl"), accelerator="Enter", command=self._open_selected)
+        m.add_command(label=t("Prikaži u fascikli"), command=self._open_folder)
+        m.add_separator()
+        state = "normal" if editable else "disabled"
+        m.add_command(label=t("Izaberi strane…"), accelerator="F2", state=state,
+                      command=lambda: self.pages_editor.edit(iid if iid in editable else editable[0]))
+        m.add_command(label=t("Sve strane"), state=state, command=lambda: [self._set_item_pages(i, "") for i in editable])
+        m.add_separator()
+        m.add_command(label=t("Ukloni sa liste"), accelerator="Delete", state="disabled" if busy else "normal",
+                      command=self._remove_selected)
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
+        return "break"
 
     def _open_folder(self):
         it = self._selected_item()
         target = (it.result if it and it.result else None) or self.last_result
         if target and target.exists():
             subprocess.Popen(["explorer", "/select,", str(target)])
+        elif it and it.path.exists():
+            subprocess.Popen(["explorer", "/select,", str(it.path)])
         elif self.out_mode.get() == "custom" and Path(self.out_dir).exists():
             os.startfile(self.out_dir)
         elif self.items:
@@ -454,16 +784,161 @@ class App:
         self.btn_go.set_enabled(busy or bool(pending))
         self.btn_clear.set_enabled(not busy and bool(self.items))
         self.btn_folder.set_enabled(bool(self.items))
+        self.btn_preview.set_enabled(self._selected_item() is not None)
+        self.pages_field.set_enabled(not busy)
+        self._show_detail()
         if self.items:
             self.empty.place_forget()
         else:
             self.empty.place(relx=0.5, rely=0.55, anchor="center")
+        if any(cv.kind_of(i.path) == cv.IMAGE and not i.watch_target for i in self.items):
+            if not self.img_row.winfo_manager():
+                self.img_row.pack(fill="x", pady=(px(10), 0), before=self.hint)
+        else:
+            self.img_row.pack_forget()
+
+    # ------------------------------------------------------------------ prozori
+
+    def _open_settings(self):
+        settings_dialog.open_settings(self.root, on_saved=self._settings_saved)
+
+    def _settings_saved(self, s: dict):
+        self.watcher.apply_settings(s)
+        if bool(s.get(wf.KEY_AUTOSTART)) != wf.is_autostart_enabled():  # registar samo kad se izbor menja
+            wf.apply_autostart(s)
+        log.setLevel(applog.level_from_settings(s))
+        self._refresh_badge()
+        choice = i18n.choice_from(s)
+        if choice != self.lang_choice:
+            self._on_language(choice)
+
+    def _open_tools(self, files=None, tool: str | None = None):
+        """PDF alati; bez zadatih fajlova idu izabrani (ili svi) PDF-ovi iz liste."""
+        import stamp_ui
+        import tools_window
+
+        stamp_ui.register()
+        if files is None and tool is None:
+            sel = set(self.tree.selection())
+            files = [i.path for i in self.items if cv.kind_of(i.path) == cv.PDF and (not sel or i.iid in sel)]
+        win = tools_window.open_tools(self.root, files or None, tool=tool)
+        if not getattr(win, "_kf_badge", False):  # posle zatvaranja osveži oznaku „Posle konverzije u PDF“
+            win._kf_badge = True
+            win.bind("<Destroy>", lambda e: e.widget is win and self._refresh_badge(), add="+")
+        return win
+
+    def _open_history(self):
+        import history_window
+
+        return history_window.open_history(self.root, on_reconvert=self._reconvert_from_history)
+
+    def _reconvert_from_history(self, records: list[dict]) -> int:
+        """„Konvertuj ponovo“ iz istorije: izvori idu u listu sa istim ciljem."""
+        if self._busy():
+            return 0
+        by_path = {it.path: it for it in self.items if not it.watch_target}
+        added, ppt_mode = 0, None
+        for rec in records:
+            src = Path(rec["source"]).resolve()
+            kind = cv.kind_of(src)
+            if kind is None or not src.exists():
+                continue
+            target = rec.get("target")
+            if kind != cv.PDF:
+                target = cv.PDF
+            elif target not in (cv.WORD, cv.PPT, cv.EXCEL, cv.IMAGES):
+                target = self.pdf_target
+            if target == cv.PPT and rec.get("mode") in (cv.PPT_EDITABLE, cv.PPT_IMAGES):
+                ppt_mode = rec["mode"]
+            it = by_path.get(src)
+            if it is None:
+                it = Item(path=src, target=target, pages=self._normalized(rec.get("strane") or ""))
+                it.pages_custom = bool(it.pages)
+                if kind == cv.PDF:
+                    try:
+                        it.page_count = pr.pdf_page_count(src)
+                    except Exception:
+                        pass
+                it.iid = self.tree.insert("", "end", values=self._row(it))
+                self.items.append(it)
+                by_path[src] = it
+            else:
+                it.target = target
+                self._reset(it)
+            added += 1
+        if ppt_mode and ppt_mode != self.ppt_mode:
+            self.ppt_seg.select(ppt_mode)  # režim slajdova je zajednički za celu listu
+        if added:
+            self.status.configure(text=t("Iz istorije dodato u listu: {n}. Klikni „Konvertuj“.", n=added))
+            self._update_page_count()
+            self._refresh_buttons()
+            self.show_window()
+        return added
+
+    def _show_shortcuts(self):
+        return shortcuts.show_shortcuts(self.root, available=set(self.shortcuts) | {"help"})
+
+    def shortcut_actions(self) -> dict:
+        def target(key):
+            return lambda: None if self._busy() else self.segment.select(key)
+
+        return {
+            "add_files": self._pick_files,
+            "add_folder": self._pick_folder,
+            "convert": lambda: None if self._busy() else self._start_or_cancel(),
+            "cancel": lambda: self._start_or_cancel() if self._busy() else None,
+            "remove": self._remove_selected,
+            "select_all": lambda: self.tree.selection_set(self.tree.get_children()),
+            "preview": self._preview_selected,
+            "target_word": target(cv.WORD),
+            "target_ppt": target(cv.PPT),
+            "target_excel": target(cv.EXCEL),
+            "target_images": target(cv.IMAGES),
+            "history": self._open_history,
+            "tools": self._open_tools,
+            "settings": self._open_settings,
+            "help": self._show_shortcuts,
+        }
+
+    # ------------------------------------------------------------------ jezik
+
+    def _on_language(self, choice: str):
+        """Jezik se menja ponovnim pokretanjem prozora (tekstovi se prevode pri pravljenju)."""
+        if self._busy():
+            i18n.save_choice(choice)
+            self.lang_choice = choice
+            messagebox.showinfo(t("Konverzija u toku"), t("Novi jezik važi od sledećeg pokretanja aplikacije."),
+                                parent=self.root)
+            return
+        self.lang_choice = choice
+        self._save()
+        i18n.save_choice(choice)
+        if i18n.resolve(choice) != i18n.language():
+            self._restart()
+
+    def _restart(self):
+        """Novi jezik važi od sledećeg pokretanja: pokreni aplikaciju ponovo sa istom listom fajlova."""
+        files = [str(it.path) for it in self.items if it.status != "done" and not it.watch_target]
+        cmd = i18n.relaunch_command(__file__, files)
+        if len(subprocess.list2cmdline(cmd)) > 30000:  # granica dužine komandne linije u Windowsu
+            cmd = i18n.relaunch_command(__file__)
+        self._shutdown()
+        subprocess.Popen(cmd, close_fds=True)
 
     # ------------------------------------------------------------------ komandna linija / druga instanca
 
     def open_request(self, opts: cli.Options):
         """Fajlovi iz komandne linije ili od druge instance (desni klik u Exploreru)."""
-        self._add_paths([str(f) for f in opts.files], opts)
+        if opts.tools:
+            self._open_tools(files=[str(f) for f in opts.files] or None)
+            return
+        if opts.preview and opts.files:
+            preview.open_preview(self.root, opts.files[0], opts.files[1] if len(opts.files) > 1 else None)
+            return
+        if opts.files:
+            self._add_paths([str(f) for f in opts.files], opts)
+        if opts.history:
+            self._open_history()
         if opts.now:
             self._schedule_autostart()
 
@@ -488,6 +963,47 @@ class App:
         r.after(300, lambda: r.attributes("-topmost", False))
         r.focus_force()
 
+    def show_window(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
+    # ------------------------------------------------------------------ praćenje fascikli
+
+    def _apply_watch(self):
+        if not self.self_test:
+            try:
+                self.watcher.apply_settings(load_settings())
+            except Exception:
+                log.exception("Praćenje fascikli nije pokrenuto")
+
+    def _add_watched(self, path: Path, target: str, out_dir: Path | None):
+        watch_target, fmt = target, None
+        if target == wf.PNG:  # PDF → slike u PNG formatu
+            target, fmt = cv.IMAGES, "png"
+        path = Path(path)
+        if any(i.path == path and i.watch_target == watch_target and i.status in ("waiting", "working")
+               for i in self.items):
+            return
+        it = Item(path=path, target=target, image_fmt=fmt, out_dir=Path(out_dir) if out_dir else None,
+                  watch_target=watch_target)
+        it.iid = self.tree.insert("", "end", values=self._row(it))
+        self.items.append(it)
+        self._refresh_buttons()
+        self.status.configure(text=t("Praćenje: dodat {f}", f=it.path.name))
+        if not self._busy():
+            self.root.after(300, self._start_watched)
+
+    def _start_watched(self):
+        if not self._busy():
+            self._start([i for i in self.items if i.watch_target and i.status == "waiting"])
+
+    def toggle_watch(self):
+        if self.watcher.running:
+            self.watcher.stop()
+        else:
+            self.watcher.apply_settings(load_settings())
+
     # ------------------------------------------------------------------ konverzija
 
     def _start_or_cancel(self, settings: dict | None = None):
@@ -497,17 +1013,19 @@ class App:
             self.cancel_event.set()   # batch_runner gasi Office i pomoćne procese
             self.status.configure(text=t("Otkazujem…"))
             return
-        todo = [i for i in self.items if i.status in RETRY]
+        self._start([i for i in self.items if i.status in RETRY], settings)
+
+    def _start(self, todo: list[Item], settings: dict | None = None):
         if not todo:
             return
         out_dir = None
-        if self.out_mode.get() == "custom":
+        if self.out_mode.get() == "custom" and any(i.watch_target is None for i in todo):
             out_dir = Path(self.out_dir)
             if not out_dir.exists():
                 messagebox.showerror(t("Fascikla ne postoji"), t("Fascikla „{path}“ ne postoji. Izaberi drugu.", path=out_dir))
                 return
         for it in todo:  # pogrešno upisane strane: greška odmah, bez pokretanja konverzije
-            err = pr.check(it.pages)
+            err = pr.check(it.pages, it.page_count)
             if err:
                 it.status, it.message, it.result, it.trace = "error", err, None, ""
                 self._update_row(it)
@@ -527,8 +1045,9 @@ class App:
         self.batch_results = []
         image_opts = self._image_opts(s)
         merge = bool(s.get("slike_merge", True))
-        opts = self._batch_options(s, todo, out_dir, image_opts)
-        self.worker = threading.Thread(target=self._run_batch, args=(todo, opts, out_dir, image_opts, merge),
+        post = self._post_step(s)
+        opts = self._batch_options(s, todo, out_dir, image_opts, post)
+        self.worker = threading.Thread(target=self._run_batch, args=(todo, opts, out_dir, image_opts, merge, post),
                                        daemon=True)
         self.worker.start()
         self._refresh_buttons()
@@ -544,10 +1063,21 @@ class App:
         except (TypeError, ValueError):
             dpi = 150
         return {"fmt": fmt if fmt in (images.FMT_PNG, images.FMT_JPG) else images.FMT_PNG,
-                "dpi": dpi if 36 <= dpi <= 1200 else 150,
+                "dpi": dpi if dpi in (96, 150, 300) else 150,
                 "page": page if page in (images.PAGE_FIT, images.PAGE_A4, images.PAGE_LETTER) else images.PAGE_FIT}
 
-    def _batch_options(self, s: dict, todo: list[Item], out_dir: Path | None, image_opts: dict) -> batch_runner.Options:
+    @staticmethod
+    def _post_step(s: dict):
+        """Vodeni žig / brojevi strana / zaštita posle konverzije u PDF (#16), ako je nešto uključeno."""
+        import pdf_stamp
+
+        if not pdf_stamp.after_convert_steps(s):
+            return None
+        keys = {k: v for k, v in s.items() if k.startswith("zig_")}   # samo ono što treba pomoćnom procesu
+        return functools.partial(pdf_stamp.after_convert_post, settings=keys)
+
+    def _batch_options(self, s: dict, todo: list[Item], out_dir: Path | None, image_opts: dict,
+                       post=None) -> batch_runner.Options:
         """Opcije iz podešavanja (sa podrazumevanim vrednostima) za batch_runner i converter.convert."""
         excel_mode = s.get("excel_mode", "sheets")
         kwargs = {
@@ -568,6 +1098,9 @@ class App:
             kw = {"pages": it.pages, "n": index.get(id(it), 1)}
             if it.image_fmt:
                 kw["image_opts"] = {**image_opts, "fmt": it.image_fmt}
+            if it.watch_target:  # praćenje: izlaz iz pravila, bez pitanja (radi u pozadini)
+                kw["out_dir"] = it.out_dir or it.path.parent
+                kw["ask"] = None
             if self.test_password is not None:
                 kw["password"] = self.test_password
             elif pdf_password.is_encrypted(it.path):  # samo šifrovani fajlovi idu u glavnu traku
@@ -579,39 +1112,42 @@ class App:
         except (TypeError, ValueError):
             workers = 0
         return batch_runner.Options(out_dir=out_dir, ppt_mode=self.ppt_mode, convert_kwargs=kwargs,
-                                    item_kwargs=item_kwargs, event_kwargs={"ocr_progress": "ocr"},
+                                    item_kwargs=item_kwargs, event_kwargs={"ocr_progress": "ocr"}, post=post,
                                     workers=workers, prepare=self._prepare_excel if excel_mode == "pick" else None)
 
-    def _run_batch(self, todo: list[Item], opts: batch_runner.Options, out_dir, image_opts: dict, merge: bool):
+    def _run_batch(self, todo: list[Item], opts: batch_runner.Options, out_dir, image_opts: dict, merge: bool,
+                   post=None):
         """Radni thread: slike se po želji spajaju u jedan PDF, ostalo ide kroz batch_runner."""
-        post = self.events.put
-        imgs = [i for i in todo if cv.kind_of(i.path) == cv.IMAGE] if merge else []
+        emit = self.events.put
+        imgs = [i for i in todo if cv.kind_of(i.path) == cv.IMAGE and not i.watch_target] if merge else []
         if len(imgs) > 1:  # sve slike → jedan PDF, redom kao u listi
             todo = [i for i in todo if i not in imgs]
             for n, it in enumerate(imgs, start=1):
-                post(("start", it, n, len(imgs)))
+                emit(("start", it, n, len(imgs)))
+            progress = lambda d, total: emit(("page", imgs[0], d, total))
             try:
-                dst = cv.merge_images([i.path for i in imgs], out_dir, image_opts=image_opts,
-                                      progress=lambda d, total: post(("page", imgs[0], d, total)))
+                dst = cv.merge_images([i.path for i in imgs], out_dir, image_opts=image_opts, progress=progress)
+                if post:
+                    dst = post(dst, progress=progress) or dst
                 for it in imgs:
-                    post(("done", it, dst))
+                    emit(("done", it, dst))
             except Exception as e:
                 log.exception("Spajanje slika nije uspelo")
+                import traceback
+
                 for it in imgs:
-                    post(("error", it, str(e) or e.__class__.__name__, ""))
-        batch_runner.run(todo, opts, post, self.cancel_event)
+                    emit(("error", it, str(e) or e.__class__.__name__, traceback.format_exc()))
+        batch_runner.run(todo, opts, emit, self.cancel_event)
 
     def _ask_conflict(self, path: Path):
         """„Fajl već postoji“ (izlaz_sukob = pitaj): dijalog u glavnom thread-u."""
         if self.self_test:
             return "broj", False
-        import settings_dialog
-
         return settings_dialog.ask_conflict_from_thread(self.events.put, path, cancelled=self.cancel_event.is_set)
 
     def _prepare_excel(self, it: Item, emit) -> dict | None:
         """excel_mode = pick: pre izvoza korisnik bira tabele. None = fajl se preskače (Otkazano)."""
-        if it.target != cv.EXCEL or not pr.is_all(it.pages) or self.self_test:
+        if it.target != cv.EXCEL or not pr.is_all(it.pages) or self.self_test or it.watch_target:
             return {}   # sa izabranim stranama indeksi tabela ne bi odgovarali
         import pdf_excel
 
@@ -641,9 +1177,14 @@ class App:
                         ev[1].show(self.root)   # modalni dijalog; pozadinski thread čeka odgovor
                     continue
                 if ev[0] == "forwarded":  # ("forwarded", None, [single_instance.Forwarded…])
-                    self._bring_to_front()
-                    for opts in cli.parse_forwarded(ev[2]):
+                    batch = cli.parse_forwarded(ev[2])
+                    if not all(o.background and not o.files for o in batch):  # --pozadina: ostaje skriven
+                        self._bring_to_front()
+                    for opts in batch:
                         self.open_request(opts)
+                    continue
+                if ev[0] == "pracenje":  # ("pracenje", putanja, cilj, izlaz) iz thread-a praćenja
+                    self._add_watched(ev[1], ev[2], ev[3])
                     continue
                 self._handle_event(ev)
         except queue.Empty:
@@ -674,11 +1215,17 @@ class App:
             self.batch_results.append(ev[2])
             self.progress["value"] = float(self.progress["value"]) + 1  # step() bi se vratio na 0
             self._record(it, history.DONE, result=ev[2])
+            if it.watch_target:
+                self.watcher.finished(it.path, ev[2], True, it.watch_target)
+                if self.tray:
+                    self.tray.notify(t("Konvertovano: {f}", f=Path(ev[2]).name), t("Praćenje fascikli"))
         elif kind == "error":
             it.status, it.message = "error", ev[2]
             it.trace = ev[3] if len(ev) > 3 else ""
             self.progress["value"] = float(self.progress["value"]) + 1
             self._record(it, history.ERROR, error=ev[2])
+            if it.watch_target:
+                self.watcher.finished(it.path, None, False, it.watch_target)
         elif kind == "skipped":
             it.status, it.message = "skipped", ev[2]
             self.progress["value"] = float(self.progress["value"]) + 1
@@ -699,14 +1246,16 @@ class App:
             excel_one_sheet = bool(load_settings().get("excel_one_sheet", False))
             answer["result"] = table_picker.pick_tables(self.root, tables, title=it.path.name,
                                                         one_sheet=excel_one_sheet)
-            if answer["result"] and not self.self_test:
-                save_settings({**load_settings(), "excel_one_sheet": bool(answer["result"][1])})
+            if answer["result"]:
+                self._set_setting("excel_one_sheet", bool(answer["result"][1]))
         finally:
             ready.set()  # radni thread ne sme da ostane da čeka
 
     def _record(self, it: Item, status: str, result=None, error: str | None = None):
         """Upis u istoriju konverzija (history nikad ne baca izuzetak)."""
         extra = {"strane": it.pages} if it.pages else {}
+        if it.watch_target:
+            extra["pracenje"] = True
         history.record(it.path, it.target, status, result=result,
                        mode=self.ppt_mode if it.target == cv.PPT else None,
                        duration=round(time.time() - it.started, 2) if it.started else None, error=error, **extra)
@@ -723,13 +1272,13 @@ class App:
                      done=done, errors=len(errors))
             self.tree.selection_set(errors[0].iid)
         else:
-            text = t("Gotovo! Konvertovano: {done}. Dvoklik na red otvara fajl.", done=done)
+            text = t("Gotovo! Konvertovano: {done}. Dvoklik na red otvara pregled.", done=done)
         if skipped and not self.cancel:
             text += "  " + t("{n} preskočeno", n=skipped)
         self.status.configure(text=text)
         self._refresh_buttons()
         self._show_detail()
-        if not self.cancel and self.batch_results and not self.self_test:
+        if not self.cancel and self.batch_results and not self.self_test and not self.background:
             try:
                 oo.after_batch(self.batch_results, self.out_opts)
             except OSError:
@@ -738,16 +1287,45 @@ class App:
             self.autostart_pending = False
             if not self.cancel:
                 self.root.after(200, self._autostart)
+        if not self.cancel and any(i.watch_target and i.status == "waiting" for i in self.items):
+            self.root.after(500, self._start_watched)   # stigli iz praćenja dok je serija trajala
+
+    # ------------------------------------------------------------------ ažuriranje i zatvaranje
+
+    def _update_blocker(self) -> str | None:
+        """Za update_ui: ažuriranje zatvara aplikaciju, pa ne sme usred konverzije."""
+        return t("Sačekaj da se konverzija završi, pa pokušaj ponovo.") if self._busy() else None
+
+    def _quit_for_update(self):
+        self._shutdown()
+
+    def quit_app(self):
+        self._quitting = True
+        self._on_close()
 
     def _on_close(self):
+        if self.tray and not self._quitting and self.watcher.running:
+            self.root.withdraw()   # u pozadini: X samo sakriva prozor, praćenje radi dalje
+            return
         if self._busy():
             if not messagebox.askyesno(t("Konverzija u toku"), t("Konverzija još traje. Da prekinem i zatvorim?")):
                 return
             self.cancel = True
             self.cancel_event.set()
             batch_runner.abort_all()   # odmah gasi Office i pomoćne procese ove serije
+        self._shutdown()
+
+    def _shutdown(self):
         self._save()
-        single_instance.close()
+        try:
+            self.watcher.stop()
+        except Exception:
+            log.exception("Praćenje fascikli nije zaustavljeno")
+        if self.tray:
+            self.tray.stop()
+            self.tray = None
+        preview.close_all()
+        single_instance.close()   # i pre ponovnog pokretanja (jezik): novi proces ne sme da prosledi ovom
         self.root.destroy()
 
 
@@ -762,7 +1340,8 @@ def main():
         return
     if not opts.gui:  # --registruj-meni / --odjavi-meni (instaler): bez prozora
         sys.exit(cli.run_menu_command(opts))
-    if opts.selftest is None and not single_instance.acquire_or_forward(sys.argv[1:]):
+    standalone = opts.selftest is not None or opts.test_error is not None
+    if not standalone and not single_instance.acquire_or_forward(sys.argv[1:]):
         return  # fajlovi su predati prozoru koji je već otvoren
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # oštar tekst na ekranima sa skaliranjem
@@ -774,6 +1353,8 @@ def main():
     except Exception:  # tkdnd se nije učitao (npr. nekompatibilan Tcl): radi bez prevlačenja
         TkinterDnD = None
         root = tk.Tk()
+    if opts.background:
+        root.withdraw()   # bez treptaja prozora pri pokretanju sa Windowsom
     setup_display(root)
     applog.install_excepthooks(root)      # + Tk callback-ovi i greške iz thread-ova
     log.info("Pokrenuto: %s", applog.system_info(root))
@@ -784,16 +1365,29 @@ def main():
         except tk.TclError:
             pass
     app = App(root)
+    theme.apply_theme(root, theme.load_mode())
+    theme.add_listener(lambda eff: app._draw_drop(False))
     if opts.selftest:  # --samotest <log> <docx|pptx|xlsx|images> fajlovi…: provera zapakovane aplikacije
         st = opts.selftest
         app.self_test = True
         root.after(500, lambda: _self_test(root, app, st))
     else:
-        single_instance.start_listener(lambda batch: app.events.put(("forwarded", None, batch)))
-        if opts.files:  # prevučeno na prečicu, „Pošalji u“ ili desni klik u Exploreru
+        if not standalone:
+            single_instance.start_listener(lambda batch: app.events.put(("forwarded", None, batch)))
+        if opts.test_error:
+            root.after(800, lambda: error_dialog.raise_test_error(root, opts.test_error))
+        elif opts.files or opts.history or opts.tools:  # prevučeno na prečicu, „Pošalji u“, meni u Exploreru
             root.after(300, lambda: app.open_request(opts))
-    if load_settings().get("brzina_topli_proces", True):
-        root.after(1500, batch_runner.warm_up)   # topao pomoćni proces: prva konverzija kreće odmah
+        if opts.background:
+            app.background = True
+            app.tray = watch_ui.start_tray(root, on_open=app.show_window, on_quit=app.quit_app,
+                                           on_toggle=app.toggle_watch, is_paused=lambda: not app.watcher.running,
+                                           icon_path=icon if icon.exists() else None)
+            if app.tray is None:
+                root.iconify()   # bez pystray-a: minimizovan prozor
+        update_ui.start_auto_check(root, quit_app=app._quit_for_update, can_install=app._update_blocker)
+        if load_settings().get("brzina_topli_proces", True):
+            root.after(1500, batch_runner.warm_up)   # topao pomoćni proces: prva konverzija kreće odmah
     try:
         root.mainloop()
     finally:
@@ -811,11 +1405,7 @@ def _cli_error(message: str):
 def _self_test(root, app: App, st: cli.SelfTest):
     """Doda fajlove, konvertuje i upiše statuse u log (bez dijaloga i bez upisa podešavanja)."""
     app.test_password = st.password
-    if st.target == cv.IMAGES:
-        app.pdf_target = cv.IMAGES   # bez dugmeta u koraku 1; ne čuva se
-        app._update_hint()
-    else:
-        app.segment.select(st.target)
+    app.segment.select(st.target)
     if st.mode and st.target == cv.PPT:
         app.ppt_seg.select(st.mode)
     s = load_settings()

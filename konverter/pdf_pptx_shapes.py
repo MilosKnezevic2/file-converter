@@ -849,7 +849,7 @@ def find_charts(drawings, spans, page_rect):
         below = [x for x in rects if abs(x["r"][1] - base) <= 0.6 and abs((x["r"][2] - x["r"][0]) - bw) <= 0.6
                  and x["color"] in {b["color"] for b in bars}]
         if below:
-            reasons.append("stubovi sa negativnim vrednostima nisu podržani")
+            reasons.append("stubovi sa negativnim vrednostima nisu podržani")  # i18n: ne (dnevnik)
             used.update(id(x) for x in below)
             continue
         result = _chart_from_bars(bars, base, bw, drawings, spans)
@@ -906,7 +906,7 @@ def _chart_from_bars(bars, base, bw, drawings, spans):
     if not full:
         return "nijedna kategorija nema stub za svaku seriju"
     if any(len({b["color"] for b in c}) != len(c) for c in clusters):
-        return "stubovi iste boje se dodiruju (naslagani ili nepravilni stubovi nisu podržani)"
+        return "stubovi iste boje se dodiruju (naslagani ili nepravilni stubovi nisu podržani)"  # i18n: ne (dnevnik)
     order = [b["color"] for b in full[0]]
     if any([b["color"] for b in c] != order for c in full):
         return "redosled serija nije isti u svim kategorijama"
@@ -919,7 +919,7 @@ def _chart_from_bars(bars, base, bw, drawings, spans):
     steps = [b - a for a, b in zip(centers, centers[1:])]
     step = statistics.median(steps)
     if any(abs(s - step) > max(1.0, 0.03 * step) for s in steps):
-        return "razmak između kategorija nije stalan"
+        return "razmak između kategorija nije stalan"  # i18n: ne (dnevnik)
     # Natpisi kategorija: prvi red teksta ispod osnove
     below = [s for s in spans if s["bbox"][1] >= base - 1 and s["bbox"][1] <= base + 40
              and centers[0] - step / 2 <= (s["bbox"][0] + s["bbox"][2]) / 2 <= centers[-1] + step / 2]
@@ -935,7 +935,7 @@ def _chart_from_bars(bars, base, bw, drawings, spans):
                 labels[i] = (labels[i] + " " + s["text"].strip()).strip()
                 label_spans.append(s)
     if sum(1 for x in labels if x) < len(labels):
-        return "nisu pronađeni natpisi za sve kategorije"
+        return "nisu pronađeni natpisi za sve kategorije"  # i18n: ne (dnevnik)
     plot_x0, plot_x1 = centers[0] - step / 2, centers[-1] + step / 2
     top = min(b["r"][1] for b in bars)
 
@@ -1031,7 +1031,7 @@ def _chart_from_bars(bars, base, bw, drawings, spans):
                 break
     has_labels = len(data_labels) == len(bars)
     if not fit and not has_labels:
-        return "nema brojeva na osi vrednosti ni iznad stubova, pa se vrednosti ne mogu pouzdano očitati"
+        return "nema brojeva na osi vrednosti ni iznad stubova, pa se vrednosti ne mogu pouzdano očitati"  # i18n: ne (dnevnik)
 
     def value_at(y):
         return fit[0] + fit[1] * y
@@ -1044,7 +1044,7 @@ def _chart_from_bars(bars, base, bw, drawings, spans):
             if has_labels:
                 v = data_labels[id(b)][0]
                 if fit and abs(value_at(b["r"][1]) - v) > 0.03 * (fit[3] - fit[2]) + 1e-9:
-                    return "brojevi iznad stubova se ne slažu sa visinom stubova"
+                    return "brojevi iznad stubova se ne slažu sa visinom stubova"  # i18n: ne (dnevnik)
             else:
                 v = round(value_at(b["r"][1]), decimals + 2)
             values[b["color"]][ci] = v

@@ -1103,9 +1103,9 @@ class PagesTool(tk.Frame):
 
 class CompressTool(tk.Frame):
     HINTS = {
-        "niska": "Bez gubitka kvaliteta: samo čisti i bolje pakuje sadržaj. Najmanja ušteda.",
-        "srednja": "Slike se smanjuju na 150 dpi. Dobro za slanje mejlom; razlika se retko primeti.",
-        "jaka": "Slike se smanjuju na 96 dpi uz jaču kompresiju. Najmanji fajl, za čitanje na ekranu.",
+        "niska": "Bez gubitka kvaliteta: samo čisti i bolje pakuje sadržaj. Najmanja ušteda.",  # i18n: ne
+        "srednja": "Slike se smanjuju na 150 dpi. Dobro za slanje mejlom; razlika se retko primeti.",  # i18n: ne
+        "jaka": "Slike se smanjuju na 96 dpi uz jaču kompresiju. Najmanji fajl, za čitanje na ekranu.",  # i18n: ne
     }
 
     def __init__(self, parent, win: ToolsWindow):

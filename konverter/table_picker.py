@@ -14,7 +14,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import ui_common as ui
-from i18n import t
+from i18n import t, tn
 from ui_common import C, FlatButton, px
 
 _PREVIEW_ROWS = 3
@@ -30,11 +30,7 @@ def pick_tables(parent, tables: list[dict], title: str = "", one_sheet: bool = F
 
 
 def _plural(n: int, one: str, few: str, many: str) -> str:
-    if n % 10 == 1 and n % 100 != 11:
-        return t(one, n=n)
-    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        return t(few, n=n)
-    return t(many, n=n)
+    return tn(n, one, few, many)   # oblik po pravilu jezika interfejsa (engleski: 1 row / 21 rows)
 
 
 def _short(s: str) -> str:

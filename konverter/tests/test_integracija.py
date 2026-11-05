@@ -151,7 +151,7 @@ def main():
         app._start_or_cancel()
         wait(root, app)
         assert item(app, "a.pdf").status == "skipped" and conflicts, (item(app, "a.pdf"), conflicts)
-        assert "a_Excel.xlsx" in app.tree.item(item(app, "a.pdf").iid)["values"][2]
+        assert "a_Excel.xlsx" in app.tree.set(item(app, "a.pdf").iid, "status")
         settings_dialog.ask_conflict = lambda parent, path, apply_all=False: ("prepisi", True)
         app._start_or_cancel()
         wait(root, app)
@@ -202,6 +202,68 @@ def main():
         s = ui_common.load_settings()
         assert s["neki_tudji_kljuc"] == 7 and s["jezik"] == "sr" and s["pdf_target"] == "xlsx", s
         print("  podešavanja se spajaju: OK")
+
+        # 6) Interfejs (korak 2): opcije cilja, polje „Strane“, prozor Podešavanja, praćenje, dorada PDF-a
+        C = ui_common.C
+        app._clear()
+        app.segment.select("images")
+        assert app.ctx.winfo_manager() and app.img_box.winfo_manager() and not app.excel_box.winfo_manager()
+        app.segment.select("docx")
+        assert not app.ctx.winfo_manager()
+        app.segment.select("xlsx")
+        assert app.excel_box.winfo_manager() and not app.img_box.winfo_manager()
+        app.excel_seg.select("one")
+        assert ui_common.load_settings()["excel_mode"] == "one"
+        app.excel_seg.select("sheets")
+        app.pages_field.set("5-3")
+        root.update()
+        assert app.hint.cget("fg") == C["err"] and "obrnut" in app.hint.cget("text"), app.hint.cget("text")
+        app.pages_field.set("2")
+        root.update()
+        assert app.hint.cget("fg") == C["muted"] and "obrnut" not in app.hint.cget("text")
+        app._add_paths([str(src / "a.pdf"), str(src / "s1.png")])
+        assert item(app, "a.pdf").pages == "2" and item(app, "s1.png").pages == ""
+        assert app.tree.set(item(app, "a.pdf").iid, "pages") == "2" and app.img_row.winfo_manager()
+        app._set_item_pages(item(app, "a.pdf").iid, "1")
+        app.pages_field.set("")
+        assert item(app, "a.pdf").pages == "1" and item(app, "a.pdf").pages_custom   # zadato za fajl ostaje
+        acts = app.shortcut_actions()
+        assert {"preview", "history", "tools", "settings", "help", "target_images"} <= set(acts)
+
+        dlg = settings_dialog.SettingsDialog(root, None)
+        names = [n for n, _, _ in dlg.sections]
+        assert names == ["Izlaz", "PDF", "Posle konverzije", "Konverzija", "OCR", "Izgled", "Praćenje fascikli",
+                         "Ažuriranje", "Dnevnik"], names
+        dlg.save()
+        s = ui_common.load_settings()
+        assert s["powerpoint_slide_size"] == "auto" and s["tema_rezim"] in ("sistem", "svetla", "tamna"), s
+        assert s["neki_tudji_kljuc"] == 7 and s["jezik"] == "sr" and "pracenje_pravila" in s, s
+
+        # Dorada posle konverzije u PDF (#16): brojevi strana na slici pretvorenoj u PDF
+        ui_common.save_settings({**s, "zig_posle_brojevi": True, "zig_brojevi_format": "Strana {n} od {N}"})
+        app._clear()
+        app._add_paths([str(src / "s1.png")])
+        app._start_or_cancel()
+        wait(root, app)
+        res = item(app, "s1.png").result
+        import pymupdf
+
+        with pymupdf.open(res) as d:
+            assert "Strana 1 od 1" in d[0].get_text(), d[0].get_text()
+        ui_common.save_settings({**ui_common.load_settings(), "zig_posle_brojevi": False})
+
+        # Praćenje fascikli: posao iz pravila ide u svoju izlaznu fasciklu i kreće sam
+        app._clear()
+        app.events.put(("pracenje", src / "a.pdf", "xlsx", TMP / "izlaz"))
+        end = time.monotonic() + 60
+        while not (app.items and app.items[0].status in ("done", "error")):
+            assert time.monotonic() < end, [(i.path.name, i.status, i.message) for i in app.items]
+            root.update()
+            time.sleep(0.02)
+        wait(root, app)
+        it = app.items[0]
+        assert it.watch_target == "xlsx" and it.status == "done" and it.result.parent == TMP / "izlaz", it
+        print("  interfejs: opcije, strane, podešavanja, dorada, praćenje: OK")
     finally:
         batch_runner.shutdown()
         root.destroy()

@@ -29,9 +29,13 @@ _registered: list[tuple[str, object]] = []
 
 
 def register_section(title: str, frame_factory):
-    """Sekcija koja se pojavljuje u svakom dijalogu otvorenom posle ovog poziva."""
-    if all(t_ != title for t_, _ in _registered):
-        _registered.append((title, frame_factory))
+    """Sekcija koja se pojavljuje u svakom dijalogu otvorenom posle ovog poziva.
+    Isti naslov drugi put zamenjuje fabriku, a mesto u spisku ostaje."""
+    for i, (t_, _) in enumerate(_registered):
+        if t_ == title:
+            _registered[i] = (title, frame_factory)
+            return
+    _registered.append((title, frame_factory))
 
 
 def _place(win: tk.Toplevel, parent):
@@ -63,7 +67,7 @@ def _check(parent, text, var):
 class OutputSection(tk.Frame):
     """Izlaz: šablon imena i šta kad fajl već postoji."""
 
-    SAMPLE = Path("Izveštaj.docx")
+    SAMPLE = Path("Izveštaj.docx")  # i18n: ne
 
     def __init__(self, master, settings: dict):
         super().__init__(master, bg=C["card"])
