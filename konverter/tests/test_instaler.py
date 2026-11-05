@@ -325,7 +325,7 @@ def ocr_selftest(target: Path, pdf: Path, env: dict):
     assert "-> done" in text, text
     out = scan.with_suffix(".pptx")
     words = " ".join(sh.text_frame.text for sh in Presentation(str(out)).slides[0].shapes if sh.has_text_frame)
-    assert all(w in words for w in ("Artikal", "Jabuke", "Kruške", "1.234,50")), words
+    assert all(w in words for w in ("Artikal", "Jabuke", "Cena", "1.234,50", "99,90")), words  # helv nema „š“
     applog = Path(env["APPDATA"]) / "Konverter" / "logs" / "konverter.log"
     logged = applog.read_text(encoding="utf-8", errors="replace") if applog.exists() else ""
     assert "PP-OCR nije" not in logged and "OCR strane" not in logged, logged[-3000:]
