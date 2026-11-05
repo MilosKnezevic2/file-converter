@@ -235,11 +235,24 @@ def test_fallback(scan: Path):
     ocr_engine.Engine.recognize = broken
     try:
         out = ocr.ocr_pdf(scan, TMP / "rezerva.pdf", mode=ocr.MODE_SEARCHABLE)
+        with pymupdf.open(str(out)) as d:
+            assert recall(d[0].get_text()) >= 0.85, d[0].get_text()
+        print("  Windows OCR preuzeo stranu: OK")
+        # padne i rezerva: kontrola kvaliteta mora da prijavi stranu bez teksta, ne 100 %
+        real_fb = ocr._windows_fallback
+        ocr._windows_fallback = lambda engine: (_ for _ in ()).throw(RuntimeError("nema ni Windows OCR-a"))
+        try:
+            ocr.ocr_pdf(scan, TMP / "bez_teksta.pdf", mode=ocr.MODE_SEARCHABLE)
+        finally:
+            ocr._windows_fallback = real_fb
     finally:
         ocr_engine.Engine.recognize = real
-    with pymupdf.open(str(out)) as d:
-        assert recall(d[0].get_text()) >= 0.85, d[0].get_text()
-    print("  Windows OCR preuzeo stranu: OK")
+    import quality
+
+    page = {"page": 1, "issues": [], "score": 100}
+    quality._ocr_notes(scan, [page])
+    assert page["score"] <= 40 and any("nije prepoznata" in i for i in page["issues"]), page
+    print("  strana bez OCR teksta u kontroli kvaliteta: OK")
 
 
 def test_conversions(scan: Path):

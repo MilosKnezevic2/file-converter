@@ -311,6 +311,7 @@ def ocr_pdf(src, dst, lang: str | None = None, progress=None, mode: str = MODE_S
                     chars |= _ocr_page(doc, pno, engine, font, mode, dpi, STATS[src.name])
                 except Exception:   # jedna neobična strana ne sme da obori ceo dokument
                     log.exception("OCR strane %d nije uspeo", pno + 1)
+                    STATS[src.name][pno] = (0.0, [])          # kontrola kvaliteta: strana bez teksta
                 if progress:
                     progress(n, len(pages))
             doc.subset_fonts()

@@ -908,6 +908,7 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "Instaler za ažuriranje nije potpisan istim izdavačem kao aplikacija i neće biti pokrenut.":
         "The update installer is not signed by the same publisher as the app and will not be run.",
     "OCR jezik „{lang}“ nije podržan.": "OCR language “{lang}” is not supported.",
+    "OCR: strana nije prepoznata (ostala je samo slika)": "OCR: page not recognized (only the image remains)",
     "OCR: nesigurne reči ({n}): {words}": "OCR: uncertain words ({n}): {words}",
     "Izgled:": "Layout:",
     "Tok teksta": "Flowing text",

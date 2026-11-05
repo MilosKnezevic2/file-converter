@@ -199,6 +199,8 @@ def _ocr_notes(src, pages):
             continue
         mean, low = st
         p["ocr"] = mean
+        if mean == 0 and not low:
+            p["issues"].append(t("OCR: strana nije prepoznata (ostala je samo slika)"))
         if low:
             p["issues"].append(t("OCR: nesigurne reči ({n}): {words}", n=len(low), words=", ".join(low[:8])))
         p["score"] = max(0, round(p["score"] - (1 - mean) * 60))
