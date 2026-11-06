@@ -133,6 +133,12 @@ def _analyze(src: Path, progress=None):
         return _cache[key]
 
     doc = _open(src)
+    try:
+        import ocr
+
+        scanned = set(ocr.structure_for(src))   # strane skena sa mrežom tabela iz strukture strane
+    except Exception:
+        scanned = set()
     tables: list[Table] = []
     page_lines: dict[int, list[_Line]] = {}
     free_lines: dict[int, list[_Line]] = {}
@@ -141,7 +147,7 @@ def _analyze(src: Path, progress=None):
         n = doc.page_count
         for i in range(n):
             page = doc[i]
-            found, lines, free = _scan_page(page, i + 1)
+            found, lines, free = _scan_page(page, i + 1, own_grid=i in scanned)
             tables += found
             page_lines[i + 1], free_lines[i + 1] = lines, free
             sizes[i + 1] = (page.rect.width, page.rect.height)
@@ -178,8 +184,9 @@ def _open(src: Path):
     return doc
 
 
-def _scan_page(page, pno: int):
-    """Vraća (tabele, svi redovi teksta, redovi teksta van tabela)."""
+def _scan_page(page, pno: int, own_grid: bool = False):
+    """Vraća (tabele, svi redovi teksta, redovi teksta van tabela). own_grid: mrežu tabela je
+    nacrtao OCR iz strukture strane (zaglavlje je već u njoj; red iznad je natpis, ne zaglavlje)."""
     import pymupdf
 
     W, H = page.rect.width, page.rect.height
@@ -196,7 +203,7 @@ def _scan_page(page, pno: int):
         bbox = pymupdf.Rect(tab.bbox)
         hd = tab.header
         # Zaglavlje iznad linija koristimo samo ako se poklapa sa kolonama
-        if hd.external and hd.names and len(hd.names) == len(cols) and sum(bool(_cell(x)) for x in hd.names) >= 2:
+        if not own_grid and hd.external and hd.names and len(hd.names) == len(cols) and sum(bool(_cell(x)) for x in hd.names) >= 2:
             rows.insert(0, [_cell(x) for x in hd.names])
             bbox |= pymupdf.Rect(hd.bbox)
         rows, cols = _drop_empty(rows, cols)

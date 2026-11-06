@@ -32,6 +32,7 @@ UNCLIP = 1.6               # proširenje okvira (DB „unclip“)
 REC_H = 48                 # visina reda za prepoznavanje
 REC_BATCH = 16
 CLS_FLIP = 0.9             # sigurnost da je red naopako
+SHORT_ASPECT = 1.3         # isečak uži od ovoga (× visina) je jedan-dva znaka: čita se sa belinom
 
 _lock = threading.Lock()
 _shared: dict = {}
@@ -113,7 +114,7 @@ class Engine:
             alt = [_Line(lines[i].quad, lines[i].score) for i in weak]
             self._read(alt, [crops[i] for i in weak], other)
             for i, a in zip(weak, alt):
-                if a.conf > lines[i].conf + 0.05:
+                if a.conf > lines[i].conf + 0.05 and len(a.text) <= max(3, 2 * len(lines[i].text)):
                     lines[i].text, lines[i].conf, lines[i].chars, lines[i].width = a.text, a.conf, a.chars, a.width
         if any(_SERBIAN.search(ln.text) for ln in lines if ln.text) or self.lang.startswith("sr"):
             if not any(_RUSSIAN.search(ln.text) for ln in lines if ln.text):
@@ -238,16 +239,27 @@ class Engine:
         return "cyrillic" if scores["cyrillic"] > scores["latin"] * 1.05 else "latin"
 
     def _read(self, lines, crops, script):
-        from PIL import Image
+        from PIL import Image, ImageOps
 
         sess, table = self.rec[script], self.chars[script]
-        prepared = []
-        for c in crops:
+        prepared, owner, pads = [], [], []
+        for li, c in enumerate(crops):
             h, w = c.shape[:2]
             nw = max(8, min(2400, int(math.ceil(REC_H * w / max(h, 1)))))
             im = Image.fromarray(c).resize((nw, REC_H), Image.BICUBIC)
-            a = np.asarray(im, np.float32)[:, :, ::-1] / 255.0
-            prepared.append(((a - 0.5) / 0.5).transpose(2, 0, 1))
+            variants = [0]
+            if nw < SHORT_ASPECT * REC_H:
+                # jedan-dva znaka (broj u ćeliji): model je učen na dužim redovima i usamljen znak
+                # čita nestabilno („7“ -> „L“/„1“); tri čitanja sa različitom belinom, pa glasanje
+                variants = [REC_H // 2, REC_H, 3 * REC_H // 2]
+                bg = tuple(int(v) for v in np.median(np.concatenate([c[0], c[-1], c[:, 0], c[:, -1]]), axis=0))
+            for pad in variants:
+                v = ImageOps.expand(im, (pad, 0, pad, 0), fill=bg) if pad else im
+                a = np.asarray(v, np.float32)[:, :, ::-1] / 255.0
+                prepared.append(((a - 0.5) / 0.5).transpose(2, 0, 1))
+                owner.append(li)
+                pads.append(pad)
+        results: dict[int, list] = {}
         order = sorted(range(len(prepared)), key=lambda i: prepared[i].shape[2])
         for s in range(0, len(order), REC_BATCH):
             idx = order[s:s + REC_BATCH]
@@ -261,7 +273,20 @@ class Engine:
                 steps = prob.shape[1]
                 used = max(1, int(round(steps * width / maxw)))
                 text, conf, chars = _ctc(prob[b, :used], table, width / used)
-                lines[i].text, lines[i].conf, lines[i].chars, lines[i].width = text, conf, chars, width
+                if pads[i]:                                  # položaji znakova bez dodate beline
+                    chars = [(ch, x - pads[i], p) for ch, x, p in chars]
+                    width -= 2 * pads[i]
+                results.setdefault(owner[i], []).append((text, conf, chars, width))
+        for li, res in results.items():
+            if len(res) == 1:
+                best = res[0]
+            else:
+                votes: dict[str, float] = {}
+                for text, conf, _, _ in res:
+                    votes[text] = votes.get(text, 0.0) + conf
+                win = max(votes, key=votes.get)
+                best = max((r for r in res if r[0] == win), key=lambda r: r[1])
+            lines[li].text, lines[li].conf, lines[li].chars, lines[li].width = best
 
     # ------------------------------------------------------------------ reči i nagib
 
@@ -459,7 +484,7 @@ def styles(gray, lines) -> list[list[tuple[bool, bool]]]:
                 continue
             edge = ink & ~(np.roll(ink, 1, 0) & np.roll(ink, -1, 0) & np.roll(ink, 1, 1) & np.roll(ink, -1, 1))
             stroke = 2.0 * area / max(1, edge.sum())
-            row.append((stroke, float(crop.shape[0]), _slant(ink), len(w.text)))
+            row.append((stroke, float(crop.shape[0]), _slant(ink), len(w.text), sum(c.isalpha() for c in w.text)))
         feats.append(row)
     # uobičajena debljina poteza za visinu slova na ovoj strani: debljina ≈ a·visina + b
     # (b hvata zamućenje skena, koje svakom potezu doda istu širinu); robusno: 2 kruga, bez odstupanja
@@ -476,14 +501,15 @@ def styles(gray, lines) -> list[list[tuple[bool, bool]]]:
             if not f:
                 res.append((False, False))
                 continue
-            stroke, h, slant, n = f
+            stroke, h, slant, n, letters = f
             bold = n >= 2 and ratio(f) > 1.35 * typical
-            italic = n >= 3 and h >= 30 and slant > 0.14     # sitan i kratak tekst: nagib nije pouzdan
+            # sitan i kratak tekst: nagib nije pouzdan; broj („597“) nema kurziv po kome bi se merilo
+            italic = letters >= 3 and h >= 30 and slant > 0.14
             res.append((bold, italic))
         # red u kome je većina dužih reči u kurzivu: i granične reči tog reda su kurziv
         longer = [i for i, f in enumerate(row) if f and f[3] >= 3]
         if longer and sum(res[i][1] for i in longer) >= 0.6 * len(longer):
-            res = [(b_, i_ or (f is not None and f[2] > 0.08)) for (b_, i_), f in zip(res, row)]
+            res = [(b_, i_ or (f is not None and f[4] >= 1 and f[2] > 0.08)) for (b_, i_), f in zip(res, row)]
         out.append(res)
     return out
 

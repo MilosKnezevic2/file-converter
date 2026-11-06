@@ -699,6 +699,8 @@ def _pdf_to_word_mode(session, pdf: Path, out: Path, mode: str, fonts: bool, ref
             mode = WORD_EXACT if pdf_docx.looks_like_slides(pdf) else WORD_FLOW
         except Exception:
             mode = WORD_FLOW
+    if mode == WORD_FLOW and _scan_word(pdf, out, progress):
+        return
     if mode == WORD_EXACT:
         import pdf_docx
 
@@ -721,6 +723,30 @@ def _pdf_to_word_mode(session, pdf: Path, out: Path, mode: str, fonts: bool, ref
             word_fonts.apply(_long(out), pdf)
         except Exception:
             log.exception("Vraćanje originalnih fontova u Word dokument nije uspelo")
+
+
+def _scan_word(pdf: Path, out: Path, progress=None) -> bool:
+    """Skeniran PDF (sve strane prošle OCR sa strukturom): Word se gradi iz strukture —
+    pasusi, prave tabele i jednačine — umesto Word-ovog uvoza PDF-a (koji od skena pravi
+    okvire i sličice). Mešovit PDF ili greška: False, pa ide uobičajen put."""
+    try:
+        import ocr
+
+        pages = ocr.structure_for(pdf)
+        if not pages:
+            return False
+        import pymupdf
+
+        with pymupdf.open(_long(pdf)) as d:
+            if len(pages) != d.page_count:
+                return False
+        import scan_docx
+
+        scan_docx.build(_long(pdf), pages, _long(out), progress=progress)
+        return True
+    except Exception:
+        log.exception("Word iz strukture skena nije uspeo; koristi se Word")
+        return False
 
 
 # ---------------------------------------------------------------- PDF -> PowerPoint

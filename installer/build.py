@@ -99,6 +99,9 @@ def collect_args(find=importlib.util.find_spec) -> list[str]:
             args += ["--collect-all", pkg]
     if _installed(find, "onnxruntime"):             # PP-OCR; --collect-all bi vukao i alate za trening
         args += ["--hidden-import", "onnxruntime", "--collect-binaries", "onnxruntime"]
+    for pkg in ("latex2mathml", "docx"):              # Word iz skena: tabela simbola i šablon dokumenta
+        if _installed(find, pkg):
+            args += ["--collect-data", pkg]
     for mod in OPTIONAL_IMPORTS:
         if _installed(find, mod.split(".")[0]):
             args += ["--hidden-import", mod]
@@ -200,8 +203,9 @@ def add_ocr_models(app_dir: Path):
     dst = app_dir / "modeli"
     shutil.rmtree(dst, ignore_errors=True)
     dst.mkdir()
-    for key in ocr_models.MODELS:
-        shutil.copy2(ocr_models.path(key), dst / ocr_models.path(key).name)
+    for key in ocr_models.all_keys():
+        if ocr_models.path(key).is_file():
+            shutil.copy2(ocr_models.path(key), dst / ocr_models.path(key).name)
     shutil.copy2(src / "izvori.txt", dst / "izvori.txt")
     print(f"  OCR modeli: {dir_size(dst) / 1e6:.0f} MB", flush=True)  # i18n: ne
 

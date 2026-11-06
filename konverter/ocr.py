@@ -53,10 +53,29 @@ class OcrError(ConversionError):
 # Sigurnost OCR-a po strani, za kontrolu kvaliteta: ime fajla -> {strana: (prosek, [nesigurne reči])}
 STATS: dict[str, dict[int, tuple[float, list[str]]]] = {}
 LOW_CONF = 0.8
+# Struktura strana posle OCR-a (doc_structure): {putanja PDF-a posle OCR-a: {strana: {...}}}, u poenima.
+# Word (scan_docx) iz nje pravi tekući dokument sa pravim tabelama i jednačinama.
+STRUCT: dict[str, dict[int, dict]] = {}
 
 
 def stats_for(path) -> dict[int, tuple[float, list[str]]]:
     return STATS.get(Path(path).name, {})
+
+
+def structure_for(path) -> dict[int, dict]:
+    return STRUCT.get(str(Path(path)), {})
+
+
+def _structure_on() -> bool:
+    """Raspored/tabele/formule (doc_structure) — uz PP-OCR i modele strukture; KONVERTER_STRUKTURA=0 isključuje."""
+    if os.environ.get("KONVERTER_STRUKTURA", "1") == "0" or not _paddle_ok():
+        return False
+    try:
+        import doc_structure
+
+        return doc_structure.available()
+    except Exception:
+        return False
 
 
 @dataclass
@@ -317,9 +336,13 @@ def ocr_pdf(src, dst, lang: str | None = None, progress=None, mode: str = MODE_S
             font = _font()
             chars: set[str] = set()
             STATS[src.name] = {}
+            struct = None
+            if mode == MODE_EDITABLE and _structure_on():
+                struct = STRUCT.setdefault(str(dst), {})
+                struct.clear()
             for n, pno in enumerate(pages, start=1):
                 try:
-                    chars |= _ocr_page(doc, pno, engine, font, mode, dpi, STATS[src.name])
+                    chars |= _ocr_page(doc, pno, engine, font, mode, dpi, STATS[src.name], struct)
                 except Exception:   # jedna neobična strana ne sme da obori ceo dokument
                     log.exception("OCR strane %d nije uspeo", pno + 1)
                     STATS[src.name][pno] = (0.0, [])          # kontrola kvaliteta: strana bez teksta
@@ -362,6 +385,7 @@ def for_target(src, target: str, ppt_mode: str = PPT_EDITABLE, lang: str | None 
             out = src
         yield out
     finally:
+        STRUCT.pop(str(work / src.name), None)
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -456,7 +480,7 @@ def _render(page, dpi: int, max_dim: int = 9999):
     return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
 
-def _ocr_page(doc, pno: int, engine, font, mode: str, dpi: int, stats=None) -> set[str]:
+def _ocr_page(doc, pno: int, engine, font, mode: str, dpi: int, stats=None, struct=None) -> set[str]:
     from PIL import Image
 
     page = doc[pno]
@@ -483,14 +507,29 @@ def _ocr_page(doc, pno: int, engine, font, mode: str, dpi: int, stats=None) -> s
             rgb = rgb.rotate(turn, expand=True)
         if deskew:
             rgb = rgb.rotate(deskew, resample=Image.BICUBIC, fillcolor=_median_rgb(rgb))
-        # Reči usred fotografije ostaju na slici (nevidljiv sloj), ostale postaju pravi tekst
         gray = rgb.convert("L")
+        # Struktura strane: tabele (prava mreža, ćelije redom), formule (slika + LaTeX), redosled čitanja
+        blocks = _analyze(rgb, lines) if struct is not None else None
+        group_of: dict[int, int] = {}
+        formula_boxes, tables = [], []
+        if blocks:
+            lines, group_of = _reading_order(blocks, lines)
+            tables = [b for b in blocks if b.table is not None]
+            formula_boxes = [_grow(b.bbox, 6, rgb.size) for b in blocks if b.kind == "formula"]
+        # Reči usred fotografije ostaju na slici (nevidljiv sloj), ostale postaju pravi tekst
         plain = [[w for w in ln if _on_plain_background(gray, w)] for ln in lines]
         inside = [[w for w in ln if not any(w is q for q in p)] for ln, p in zip(lines, plain)]
         plain, inside = [ln for ln in plain if ln], [ln for ln in inside if ln]
         colors = [[_ink(rgb, w) for w in ln] for ln in plain]
         img = _erase(rgb, plain)
-        graphics = _graphics(img)
+        if blocks:
+            # linije tabela crta mreža ispod; formula ostaje jedna slika (ne raspada se na delove)
+            bg, glines, pictures = _graphics(_blank(img, [_grow(b.bbox, 8, rgb.size) for b in tables] + formula_boxes))
+            pictures = [pb for pb in pictures if not any(_overlap(pb, fb) for fb in formula_boxes)] + formula_boxes
+            glines = glines + _table_lines(tables, bg)
+            graphics = (bg, glines, pictures)
+        else:
+            graphics = _graphics(img)
         doc.delete_page(pno)
         page = doc.new_page(pno, width=rgb.width * k, height=rgb.height * k)
         _place_graphics(page, img, k, *graphics)
@@ -500,9 +539,12 @@ def _ocr_page(doc, pno: int, engine, font, mode: str, dpi: int, stats=None) -> s
             styles = ocr_engine.styles(gray, plain)          # podebljano / kurziv po reči
         except Exception:
             styles = None
-        _write(page, plain, k, font, colors, styles=styles)
+        groups = [group_of.get(id(ln[0])) for ln in plain] if group_of else None
+        sizes = _write(page, plain, k, font, colors, styles=styles, groups=groups)
         if inside:
             _write(page, inside, k, font, None)
+        if blocks:
+            struct[pno] = _page_struct(blocks, plain, styles, colors, sizes, k, page.rect)
     else:
         # Original ostaje; nevidljive reči idu tačno preko reči na slici
         if deskew:
@@ -570,7 +612,8 @@ def _back(x: float, y: float, turn: int, size) -> tuple[float, float]:
 
 # ---------------------------------------------------------------- upis teksta
 
-def _write(page, lines: list[list[Word]], k: float, font, colors, turn: int = 0, size=None, styles=None):
+def _write(page, lines: list[list[Word]], k: float, font, colors, turn: int = 0, size=None, styles=None,
+           groups=None) -> dict[int, float]:
     """Upiši reči na stranu (koordinate su vizuelne; /Rotate strane PyMuPDF rešava sam).
     colors=None: nevidljiv sloj; inače vidljiv tekst u toj boji. turn: tekst na slici je
     okrenut, pa se reči vraćaju na mesto i pišu pod istim uglom."""
@@ -588,10 +631,15 @@ def _write(page, lines: list[list[Word]], k: float, font, colors, turn: int = 0,
         boxes = [pymupdf.Rect(w.x0 * k, w.y0 * k, w.x1 * k, w.y1 * k) for w in words]
         fs, reliable = _line_size(words, boxes, font)
         layout.append([words, boxes, fs, _baseline(words, boxes, fs), reliable])
+    if groups:
+        _even_sizes(layout, groups)
     _snap_baselines(layout)
+    sizes: dict[int, float] = {}
     for li, (words, boxes, fs, base, _) in enumerate(layout):
         if visible:
             fs = round(fs * 2) / 2   # Word i PowerPoint: ujednačene veličine slova
+        for w in words:
+            sizes[id(w)] = fs
         for wi, (w, box) in enumerate(zip(words, boxes)):
             # Pravi razmak posle reči: inače Word/pdfplumber spajaju reči kad je razmak uzak
             text = w.text + (" " if wi < len(words) - 1 else "")
@@ -604,9 +652,11 @@ def _write(page, lines: list[list[Word]], k: float, font, colors, turn: int = 0,
                     inserted.add(wname)
             natural = wfont.text_length(w.text, fontsize=fs)
             scale = max(0.4, min(2.5, box.width / natural)) if natural > 0 else 1.0
-            if visible and 0.97 <= scale <= 1.25:
+            if visible and (scale >= 0.97 or len(w.text) <= 2):
                 # Vidljiv tekst se ne razvlači (pdf_pptx sam podešava razmak slova), ali se
-                # sabija kad je širi od reči na skenu, da ne pređe u susednu ćeliju
+                # sabija kad je osetno širi od reči na skenu, da ne pređe u susednu ćeliju.
+                # Kratka reč („u“, „7“) se ne dira: okvir mastila je tu nepouzdan, a sabijanje/
+                # razvlačenje bi Word i PowerPoint videli kao drugu veličinu slova.
                 scale = 1.0
             kw = {}
             if turn:
@@ -623,6 +673,24 @@ def _write(page, lines: list[list[Word]], k: float, font, colors, turn: int = 0,
                               render_mode=0 if visible else 3,
                               color=colors[li][wi] if visible else (0, 0, 0), **kw)
     shape.commit()
+    return sizes
+
+
+def _even_sizes(layout, groups) -> None:
+    """Redovi istog bloka (pasus, tabela) imaju istu veličinu slova; red od jednog-dva znaka
+    („u“, „1“) ili red čija procena mnogo odstupa uzima medijanu bloka."""
+    by: dict[int, list[int]] = {}
+    for i, g in enumerate(groups):
+        if g is not None:
+            by.setdefault(g, []).append(i)
+    for idx in by.values():
+        good = [layout[i][2] for i in idx if layout[i][4]]
+        if not good:
+            continue
+        med = statistics.median(good)
+        for i in idx:                       # isti blok = ista veličina (procena po redu je šum ±10 %)
+            layout[i][2] = med
+            layout[i][3] = _baseline(layout[i][0], layout[i][1], med)
 
 
 def _line_size(words, boxes, font) -> tuple[float, bool]:
@@ -667,6 +735,140 @@ def _snap_baselines(layout):
                 if sizes and not layout[j][4]:
                     layout[j][2] = statistics.median(sizes)
         group = [i] if i is not None else []
+
+
+# ---------------------------------------------------------------- struktura strane
+
+def _analyze(rgb, lines):
+    try:
+        import doc_structure
+
+        an = doc_structure.analyzer()
+        return an.analyze(rgb, lines) if an is not None else None
+    except Exception:
+        log.exception("Analiza strukture strane nije uspela; strana ide bez nje")
+        return None
+
+
+def _reading_order(blocks, lines):
+    """Redovi reči po redosledu čitanja: blokovi redom, tabela po ćelijama (red po red), reči
+    formula izostavljene (formula ostaje slika). Vraća (redovi, {id(reč): broj bloka})."""
+    import doc_structure
+
+    out, group, used = [], {}, set()
+    figure = set()
+    for bi, b in enumerate(blocks):
+        ids = {id(w) for w in b.words}
+        used |= ids
+        if b.kind == "figure":
+            figure |= ids
+        if b.kind in ("formula", "figure"):
+            continue
+        if b.table is not None:
+            cells = sorted(b.table.cells, key=lambda c: (c.row, c.col))
+            for c in cells:
+                for ln in doc_structure.lines_of(c.words):
+                    out.append(ln)
+                    group.update((id(w), bi) for w in ln)
+            # reči tabele koje nisu upale ni u jednu ćeliju (ne bi trebalo) ne smeju da nestanu
+            in_cells = {id(w) for c in cells for w in c.words}
+            for ln in doc_structure.lines_of([w for w in b.words if id(w) not in in_cells]):
+                out.append(ln)
+        else:
+            for ln in doc_structure.lines_of(b.words):
+                out.append(ln)
+                group.update((id(w), bi) for w in ln)
+    # reči na slikama i reči van svih blokova ostaju (po visini); reči formula ne
+    formula = {id(w) for b in blocks if b.kind == "formula" for w in b.words}
+    rest = [w for ln in lines for w in ln
+            if id(w) not in formula and (id(w) not in used or id(w) in figure)]
+    out += doc_structure.lines_of(rest)
+    return out, group
+
+
+def _grow(box, pad, size):
+    x0, y0, x1, y1 = box
+    return (max(0, int(x0 - pad)), max(0, int(y0 - pad)), min(size[0], int(x1 + pad + 1)),
+            min(size[1], int(y1 + pad + 1)))
+
+
+def _overlap(a, b) -> bool:
+    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
+
+
+def _blank(img, boxes):
+    """Kopija slike sa obojenim pravougaonicima (boja papira): tu se ne traži grafika."""
+    from PIL import ImageDraw
+
+    if not boxes:
+        return img
+    out = img.copy()
+    fill = _median_rgb(img)
+    d = ImageDraw.Draw(out)
+    for b in boxes:
+        d.rectangle(b, fill=fill)
+    return out
+
+
+def _table_lines(tables, bg):
+    """Mreža tabele kao vektorske linije (pikseli): sa ivicama — debljina i boja sa skena;
+    bez ivica — boje papira (nevidljiva), da Word/Excel/PowerPoint ipak vide tabelu."""
+    out = []
+    paper = tuple(v / 255 for v in bg)
+    for b in tables:
+        t = b.table
+        thick = t.line_width if t.wired else 1.0
+        color = tuple(t.line_color) if t.wired else paper
+        for x0, y0, x1, y1 in t.segments():
+            out.append((x0, y0, x1, y1, thick, color))
+    return out
+
+
+def _page_struct(blocks, plain, styles, colors, sizes, k, rect) -> dict:
+    """Blokovi strane u poenima za scan_docx: redovi reči sa stilom, bojom i veličinom slova."""
+    import doc_structure
+
+    style, color = {}, {}
+    for li, ln in enumerate(plain):
+        for wi, w in enumerate(ln):
+            if styles and li < len(styles) and wi < len(styles[li]):
+                style[id(w)] = styles[li][wi]
+            color[id(w)] = colors[li][wi]
+    visible = set(sizes)
+
+    def lines_pt(words):
+        out = []
+        for ln in doc_structure.lines_of([w for w in words if id(w) in visible]):
+            out.append({"size": statistics.median(sizes[id(w)] for w in ln),
+                        "words": [{"t": w.text, "b": (w.x0 * k, w.y0 * k, w.x1 * k, w.y1 * k),
+                                   "bold": bool(style.get(id(w), (False, False))[0]),
+                                   "italic": bool(style.get(id(w), (False, False))[1]),
+                                   "color": color.get(id(w))} for w in ln]})
+        return out
+
+    out = []
+    for b in blocks:
+        d = {"kind": b.kind, "bbox": tuple(v * k for v in b.bbox), "order": b.order, "label": b.label}
+        if b.table is not None:
+            t = b.table
+            d["table"] = {"rows": [v * k for v in t.rows], "cols": [v * k for v in t.cols], "wired": t.wired,
+                          "line_width": t.line_width * k, "line_color": t.line_color,
+                          "cells": [(c.row, c.col, c.rowspan, c.colspan, lines_pt(c.words)) for c in t.cells]}
+        elif b.kind == "formula":
+            d["latex"], d["number"] = b.latex, b.number
+        elif b.kind != "figure":
+            d["lines"] = lines_pt(b.words)
+        out.append(d)
+    # reči van blokova (raspored ih nije obuhvatio): pasusi na svom mestu po visini
+    placed = {id(w) for b in blocks for w in b.words}
+    orphans = [w for ln in plain for w in ln if id(w) not in placed]
+    for ln in doc_structure.lines_of(orphans):
+        y = min(w.y0 for w in ln)
+        before = [b.order for b in blocks if b.bbox[1] <= y]
+        box = (min(w.x0 for w in ln) * k, y * k, max(w.x1 for w in ln) * k, max(w.y1 for w in ln) * k)
+        out.append({"kind": "text", "bbox": box, "order": (max(before) if before else -1) + 0.5,
+                    "label": "", "lines": lines_pt(ln)})
+    return {"size": (rect.width, rect.height), "blocks": sorted(out, key=lambda d: d["order"])}
 
 
 # ---------------------------------------------------------------- slika ispod teksta
