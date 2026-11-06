@@ -588,11 +588,15 @@ def _test_ocr_engine():
     eng = ocr_engine.Engine()
     for name, lines in OCR_LINES.items():
         ref = " ".join(t for t, _, _ in lines)
-        got, angle = eng.recognize(_scan(lines, degrade=True))
+        img = _scan(lines, degrade=True)
+        got, angle = eng.recognize(img)
         text = " ".join(w.text for ln in got for w in ln)
         e = _cer(ref, text)
         assert e < 0.02, (name, e, text)
-        assert 1.0 < angle < 3.0, angle                        # sken je okrenut 2°
+        assert -3.0 < angle < -1.0, angle                      # sken je okrenut 2° ulevo (PIL rotate)
+        # ocr.py ispravlja nagib sa img.rotate(angle): posle toga redovi moraju biti vodoravni
+        _, rest = eng.recognize(img.rotate(angle, resample=Image.BICUBIC, fillcolor=255))
+        assert abs(rest) < 0.4, ("nagib posle ispravke", angle, rest)
         assert len(text.split()) >= 0.9 * len(ref.split()), ("razmaci", text)
         print(f"  PP-OCR {name}, loš sken: greška {100 * e:.1f} %, nagib {angle:+.1f}°")
     img = _scan(OCR_LINES["latinica"], degrade=False)

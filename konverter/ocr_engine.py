@@ -311,7 +311,7 @@ class Engine:
         if not angles:                           # dugački redovi: i jedan pouzdano daje nagib
             return 0.0
         a = float(np.median(angles))
-        return -a if abs(a) <= 15 else 0.0       # isti znak kao Windows OCR text_angle
+        return a if abs(a) <= 15 else 0.0        # kao Windows OCR TextAngle: tekst okrenut udesno (u smeru kazaljke) > 0
 
 
 # ---------------------------------------------------------------------- pomoćno
