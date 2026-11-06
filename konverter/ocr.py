@@ -545,7 +545,7 @@ def _ocr_page(doc, pno: int, engine, font, mode: str, dpi: int, stats=None, stru
         sizes = _write(page, plain, k, font, colors, styles=styles, groups=groups)
         if inside:
             _write(page, inside, k, font, None)
-        if blocks:
+        if blocks is not None:              # i strana bez blokova: redovi teksta postaju pasusi
             struct[pno] = _page_struct(blocks, plain, styles, colors, sizes, k, page.rect)
     else:
         # Original ostaje; nevidljive reči idu tačno preko reči na slici
