@@ -24,11 +24,18 @@ Ostale biblioteke (dozvoljavaju i komercijalnu upotrebu, uz navođenje licence):
   tkinterdnd2 / tkdnd ....... MIT / BSD
   onnxruntime ............... MIT
   numpy / scipy ............. BSD-3
+  python-docx ............... MIT
+  latex2mathml .............. MIT
   Python .................... PSF
 
-Modeli za prepoznavanje teksta (OCR):
+Modeli za prepoznavanje teksta (OCR) i strukture strane:
   PaddleOCR PP-OCRv6 (detekcija, latinica), PP-OCRv5 (ćirilica),
   PP-LCNet (orijentacija reda) — ONNX iz RapidOCR v3.10.0 ......... Apache 2.0
+  PP-DocLayoutV3 (raspored strane), SLANet-plus (struktura tabele),
+  PP-LCNet (tabela sa ivicama / bez) — zvanični PaddlePaddle ONNX .. Apache 2.0
+  PP-FormulaNet-plus S (formule -> LaTeX), Paddle -> ONNX ......... Apache 2.0
+Jednačine u Wordu nastaju preko Microsoft Office-ove datoteke MML2OMML.XSL, koja se
+koristi sa instaliranog Office-a i ne isporučuje se uz aplikaciju.
   (tačan spisak i izvori modela su u fascikli „modeli“, fajl izvori.txt)
 
 Fontovi iz PDF-a: aplikacija ugrađuje u Word/PowerPoint samo slova koja već postoje u PDF-u, i

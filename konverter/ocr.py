@@ -509,6 +509,8 @@ def _ocr_page(doc, pno: int, engine, font, mode: str, dpi: int, stats=None, stru
             rgb = rgb.rotate(deskew, resample=Image.BICUBIC, fillcolor=_median_rgb(rgb))
         gray = rgb.convert("L")
         # Struktura strane: tabele (prava mreža, ćelije redom), formule (slika + LaTeX), redosled čitanja
+        if struct is not None:
+            lines = _bullets(gray, lines)                    # „•“ koje OCR model preskače
         blocks = _analyze(rgb, lines) if struct is not None else None
         group_of: dict[int, int] = {}
         formula_boxes, tables = [], []
@@ -784,6 +786,56 @@ def _reading_order(blocks, lines):
             if id(w) not in formula and (id(w) not in used or id(w) in figure)]
     out += doc_structure.lines_of(rest)
     return out, group
+
+
+def _bullets(gray, lines):
+    """Znak nabrajanja (popunjen krug ili kvadrat levo od prvog slova reda) postaje reč „•“/„▪“:
+    OCR model ga obično ne prijavi, a bez njega se lista u Wordu ne prepoznaje."""
+    import numpy as np
+    from scipy import ndimage
+
+    a = np.asarray(gray)
+    out = []
+    for ln in lines:
+        if not ln:
+            out.append(ln)
+            continue
+        first = min(ln, key=lambda w: w.x0)
+        h = max(w.y1 - w.y0 for w in ln)              # visina reda, ne prve reči („zamena“ nema ni b ni p)
+        if h < 8 or first.text[:1] in "•▪◦‣∙·-–—*":
+            out.append(ln)
+            continue
+        x0, x1 = int(max(0, first.x0 - 3 * h)), int(max(0, first.x0 - 0.15 * h))
+        top, bottom = min(w.y0 for w in ln), max(w.y1 for w in ln)
+        y0, y1 = int(max(0, top - 0.2 * h)), int(min(a.shape[0], bottom + 0.2 * h))
+        win = a[y0:y1, x0:x1]
+        if win.size == 0 or x1 - x0 < 0.4 * h:
+            out.append(ln)
+            continue
+        ink = win < min(140, int(np.median(win)) - 60)
+        labels, n = ndimage.label(ink)
+        if n == 0:
+            out.append(ln)
+            continue
+        boxes = ndimage.find_objects(labels)
+        sizes = np.bincount(labels.ravel())[1:]
+        big = [i for i in range(n) if sizes[i] >= 6]
+        if len(big) != 1:                      # tačno jedno ostrvo mastila (inače je to tekst/crtež)
+            out.append(ln)
+            continue
+        sy, sx = boxes[big[0]]
+        bw, bh = sx.stop - sx.start, sy.stop - sy.start
+        fill = sizes[big[0]] / max(1, bw * bh)
+        cy = y0 + (sy.start + sy.stop) / 2
+        mid = statistics.median((w.y0 + w.y1) / 2 for w in ln)
+        if not (0.15 * h <= bw <= 0.6 * h and 0.15 * h <= bh <= 0.6 * h and 0.7 <= bw / bh <= 1.4
+                and fill >= 0.6 and abs(cy - mid) <= 0.35 * h):
+            out.append(ln)
+            continue
+        glyph = "▪" if fill >= 0.9 else "•"
+        mark = type(first)(glyph, x0 + sx.start, y0 + sy.start, x0 + sx.stop, y0 + sy.stop)
+        out.append([mark] + list(ln))
+    return out
 
 
 def _grow(box, pad, size):

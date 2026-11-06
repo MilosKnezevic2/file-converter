@@ -29,6 +29,7 @@ LAYOUT_SIZE = 800
 LAYOUT_SCORE = 0.45
 TABLE_SIZE = 488
 FORMULA_SIZE = 384
+FORMULA_SCALES = (1.0, 2 / 3, 4 / 3)     # razmere isečka za glasanje (vidi Analyzer._formula)
 
 LAYOUT_LABELS = ["abstract", "algorithm", "aside_text", "chart", "content", "display_formula", "doc_title",
                  "figure_title", "footer", "footer_image", "footnote", "formula_number", "header",
@@ -165,6 +166,7 @@ class Analyzer:
         blocks = self._layout(rgb)
         words = [w for ln in lines for w in ln]
         _assign(blocks, words)
+        _figures_without_text(blocks, rgb.size)
         gray = np.asarray(rgb.convert("L"))
         for b in blocks:
             if b.kind == "table":
@@ -265,13 +267,25 @@ class Analyzer:
     # ------------------------------------------------------------------ formule
 
     def _formula(self, rgb, block: Block) -> str | None:
+        """LaTeX formule; model je osetljiv na razmeru isečka (300 dpi ume da da besmislicu koju
+        200 i 400 dpi čitaju tačno), pa se čita u tri razmere i glasa — kod nerešenog, prednost
+        ima zapis koji se ispravno pretvara u jednačinu."""
+        from PIL import Image
+
         crop = rgb.crop(tuple(int(round(v)) for v in block.bbox))
-        x = _formula_input(crop)
-        if x is None:
+        votes: dict[str, int] = {}
+        for scale in FORMULA_SCALES:
+            img = crop if scale == 1 else crop.resize(
+                (max(1, round(crop.width * scale)), max(1, round(crop.height * scale))), Image.LANCZOS)
+            x = _formula_input(img)
+            if x is None:
+                continue
+            latex = self.tokens.decode(self.formula.run(None, {"x": x})[0].reshape(-1))
+            if _balanced(latex):
+                votes[latex] = votes.get(latex, 0) + 1
+        if not votes:
             return None
-        ids = self.formula.run(None, {"x": x})[0].reshape(-1)
-        latex = self.tokens.decode(ids)
-        return latex if _balanced(latex) else None
+        return max(votes, key=lambda s: (votes[s], -_oddity(s), -abs(len(s) - _median_len(votes))))
 
 
 # ---------------------------------------------------------------------- raspored: pomoćno
@@ -310,8 +324,33 @@ def _assign(blocks: list[Block], words) -> None:
                 pri = 0 if b.kind in ("table", "formula") else 1
                 if best is None or (pri, a) < area:
                     best, area = b, (pri, a)
+        if best is None:
+            # znak nabrajanja ili broj levo od bloka: blok u istoj visini, blizu desno
+            h = max(1.0, w.y1 - w.y0)
+            near = [b for b in blocks if b.kind not in ("table", "formula", "figure")
+                    and b.bbox[1] - 2 <= cy <= b.bbox[3] + 2 and 0 <= b.bbox[0] - w.x1 <= 4 * h]
+            if near:
+                best = min(near, key=lambda b: b.bbox[0] - w.x1)
+                x0, y0, x1, y1 = best.bbox
+                best.bbox = (min(x0, w.x0), y0, x1, y1)
         if best is not None:
             best.words.append(w)
+
+
+def _figures_without_text(blocks: list[Block], size) -> None:
+    """Model ponekad grafikon označi kao naslov ili pasus; blok tekstualne vrste u kome reči
+    pokrivaju sasvim mali deo površine (a nije sitan) je slika."""
+    page = size[0] * size[1]
+    for b in blocks:
+        if b.kind not in ("title", "heading", "text", "caption", "header", "footer"):
+            continue
+        x0, y0, x1, y1 = b.bbox
+        area = (x1 - x0) * (y1 - y0)
+        if area < 0.01 * page:
+            continue
+        ink = sum((w.x1 - w.x0) * (w.y1 - w.y0) for w in b.words)
+        if ink < 0.08 * area:
+            b.kind = "figure"
 
 
 def _attach_numbers(blocks: list[Block]) -> None:
@@ -565,6 +604,35 @@ def _formula_input(crop):
     a = (np.asarray(img).astype(np.float32) / 255.0 - 0.7931) / 0.1738
     gray = a[:, :, 0] * 0.114 + a[:, :, 1] * 0.587 + a[:, :, 2] * 0.299   # kao cv2 BGR2GRAY u PaddleX-u
     return gray[None, None].astype(np.float32)
+
+
+_KNOWN: set | None = None
+
+
+def _oddity(latex: str) -> int:
+    """Koliko zapis liči na grešku modela: nepoznate komande (npr. „\\E“), indeks bez osnove
+    („{_{“), prelom reda u jednoj formuli, a i zapis koji se ne pretvara u MathML."""
+    global _KNOWN
+    try:
+        import latex2mathml.commands as cmds
+        from latex2mathml.converter import convert
+        from latex2mathml.symbols_parser import convert_symbol
+
+        if _KNOWN is None:
+            _KNOWN = {v for v in vars(cmds).values() if isinstance(v, str) and v.startswith("\\")}
+        bad = sum(1 for c in re.findall(r"\\[A-Za-z]+", latex) if c not in _KNOWN and convert_symbol(c) is None)
+        try:
+            convert(latex)
+        except Exception:
+            bad += 3
+    except Exception:
+        bad = 0
+    return bad + len(re.findall(r"\{[_^]", latex)) + 2 * latex.count("\\\\")
+
+
+def _median_len(votes: dict) -> float:
+    lens = sorted(len(s) for s in votes)
+    return lens[len(lens) // 2]
 
 
 def _balanced(latex: str | None) -> bool:

@@ -116,7 +116,7 @@ def ensure(verbose: bool = True) -> Path:
     for url, sha, name in STRUCTURE.values():
         _download(url, sha, d / name, verbose)
     lines = ["Modeli: PaddleOCR / PaddlePaddle (Apache 2.0)",
-             "OCR: ONNX iz RapidOCR v3.10.0; raspored i tabele: zvanični PaddlePaddle ONNX (Hugging Face)"]
+             "OCR: ONNX iz RapidOCR v3.10.0; raspored i tabele: zvanični PaddlePaddle ONNX (Hugging Face)"]  # i18n: ne
     lines += [f"{Path(rel).name}  {sha}  {BASE + rel}" for rel, sha in MODELS.values()]
     lines += [f"{name}  {sha}  {url}" for url, sha, name in STRUCTURE.values()]
     f = d / FORMULA["formula"]

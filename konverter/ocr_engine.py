@@ -116,6 +116,8 @@ class Engine:
             for i, a in zip(weak, alt):
                 if a.conf > lines[i].conf + 0.05 and len(a.text) <= max(3, 2 * len(lines[i].text)):
                     lines[i].text, lines[i].conf, lines[i].chars, lines[i].width = a.text, a.conf, a.chars, a.width
+        for ln, c in zip(lines, crops):
+            _space_by_ink(ln, c)
         if any(_SERBIAN.search(ln.text) for ln in lines if ln.text) or self.lang.startswith("sr"):
             if not any(_RUSSIAN.search(ln.text) for ln in lines if ln.text):
                 for ln in lines:
@@ -340,6 +342,55 @@ class Engine:
 
 
 # ---------------------------------------------------------------------- pomoćno
+
+def _space_by_ink(ln: _Line, crop) -> None:
+    """Razmak koji model nije prijavio („krovaifasade“): bela praznina u isečku između dva slova,
+    široka bar 3/4 razmaka koje je model u tom redu video (i bar 0,2 visine reda), postaje razmak."""
+    if not ln.chars or ln.width <= 0 or len(ln.chars) < 3:
+        return
+    g = crop.mean(axis=2) if crop.ndim == 3 else crop
+    h, w = g.shape
+    lo, hi = float(g.min()), float(g.max())
+    if hi - lo < 40:
+        return
+    ink = (g < (lo + hi) / 2).sum(axis=0) >= 2
+    cols = np.flatnonzero(ink)
+    if len(cols) < 2:
+        return
+    gaps = []                                     # bele praznine između prve i poslednje kolone mastila
+    start = None
+    for x in range(int(cols[0]), int(cols[-1]) + 1):
+        if not ink[x]:
+            start = x if start is None else start
+        elif start is not None:
+            gaps.append((start, x))
+            start = None
+    if not gaps:
+        return
+    k = w / ln.width                              # jedinice isečka (visina REC_H) -> pikseli isečka
+    xs = [(ch, x * k, p) for ch, x, p in ln.chars]
+    seen = [b - a for a, b in gaps if any(ch == " " and a <= x <= b for ch, x, _ in xs)]
+    # izmereno: propušten razmak ≈ 0,27–0,30 visine reda, praznina između slova ≤ 0,15
+    need = max(0.2 * h, 0.75 * float(np.median(seen))) if seen else 0.24 * h
+    add = []
+    for a, b in gaps:
+        if b - a < need:
+            continue
+        mid = (a + b) / 2
+        for i in range(len(xs) - 1):
+            if xs[i][1] < mid < xs[i + 1][1]:
+                # samo između dva slova: cifre („1“) i interpunkcija imaju široku belinu oko sebe
+                if xs[i][0].isalpha() and xs[i + 1][0].isalpha():
+                    add.append((i + 1, mid))
+                break
+    if not add:
+        return
+    chars = list(ln.chars)
+    for i, mid in reversed(add):
+        chars.insert(i, (" ", mid / k, 1.0))
+    ln.chars = chars
+    ln.text = "".join(ch for ch, _, _ in chars).strip()
+
 
 def _ctc(prob, table, px_per_step):
     """Greedy CTC: (tekst, prosečna sigurnost, [(znak, x u isečku, sigurnost)])."""

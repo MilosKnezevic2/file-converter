@@ -4,7 +4,9 @@ Desktop aplikacija za Windows 11 (ARM64 i x64) koja pretvara fajlove lokalno, be
 
 - **PDF → Word, PowerPoint (izmenjivi ili kao slike), Excel (tabele), slike (PNG/JPG)**
 - **Word, PowerPoint, Excel, slike → PDF** (kvalitet, PDF/A, spajanje slika u jedan PDF)
-- OCR za skenirane PDF-ove (PP-OCR: latinica i ćirilica, podebljano/kurziv; rezerva Windows OCR),
+- OCR za skenirane PDF-ove (PP-OCR: latinica i ćirilica, podebljano/kurziv; rezerva Windows OCR) sa
+  strukturom strane: prave tabele (i bez ivica, sa spojenim ćelijama) u Wordu, Excelu i PowerPointu,
+  formule kao prave Word jednačine, naslovi, liste i slike na svom mestu,
   automatska kontrola kvaliteta posle konverzije, izbor strana, PDF i Office fajlovi sa lozinkom
 - PDF alati (spajanje, deljenje, smanjivanje, rotacija i redosled strana), vodeni žig, brojevi
   strana, zaštita PDF-a lozinkom
@@ -20,7 +22,8 @@ Potreban je Python 3.13 za Windows ARM64 (komanda `py`).
 
 ```powershell
 py -m pip install -r konverter\requirements.txt
-py -I -X utf8 konverter\ocr_models.py   # PP-OCR modeli (~155 MB, jednom; bez njih Windows OCR)
+py -I -X utf8 konverter\ocr_models.py   # OCR i struktura strane (~300 MB, jednom; bez njih Windows OCR)
+# model formula (~330 MB) pravi toolsormule_onnx.py (uputstvo u zaglavlju); bez njega formule ostaju slike
 py konverter\app.pyw                 # ili dvoklik na „Pokreni konverter.bat“
 ```
 

@@ -84,6 +84,7 @@ def build(pdf, pages: dict, out, progress=None) -> Path:
             pass
         first = False
         prev_bottom = margins[1]
+        body = _body_size(blocks)
         for b in sorted(blocks, key=lambda b: b["order"]):
             gap = max(0.0, b["bbox"][1] - prev_bottom)
             kind = b["kind"]
@@ -96,7 +97,7 @@ def build(pdf, pages: dict, out, progress=None) -> Path:
             elif kind == "figure":
                 _picture(doc, src[pno], b, w, margins, gap)
             else:
-                _paragraphs(doc, b, w, margins, gap)
+                _paragraphs(doc, b, w, margins, gap, body)
             prev_bottom = b["bbox"][3]
         if progress:
             progress(n + 1, len(numbers))
@@ -240,16 +241,31 @@ def _join(lines) -> list[dict]:
     return out
 
 
-def _paragraphs(doc, b, w, margins, gap) -> None:
+def _body_size(blocks) -> float | None:
+    """Veličina glavnog teksta strane: medijana redova pasusa."""
+    sizes = sorted(ln["size"] for b in blocks if b["kind"] in TEXT_KINDS for ln in b.get("lines") or []
+                   if ln.get("size"))
+    return sizes[len(sizes) // 2] if sizes else None
+
+
+def _paragraphs(doc, b, w, margins, gap, body=None) -> None:
     lines = b.get("lines") or []
     if not lines:
         return
     size = _size(lines)
+    if body and abs(size - body) <= 0.15 * body:
+        size = body                         # procena po bloku je šum ±1 pt: pasusi su iste veličine
+    size = round(size * 2) / 2
     for i, para in enumerate(_split_paragraphs(lines, b)):
-        p = doc.add_paragraph()
+        words = _join(para)
+        bullet = words and words[0]["t"] in ("•", "▪", "◦", "‣", "∙", "·", "-", "–", "—", "*") and len(words) > 1
+        p = doc.add_paragraph(style="List Bullet" if bullet else None)
         _space(p, gap if i == 0 else 0.4 * size, size)
-        _align(p, b, w, margins, para)
-        _runs(p, _join(para), round(_size(para, size) * 2) / 2)
+        if bullet:
+            words = words[1:]
+        else:
+            _align(p, b, w, margins, para)
+        _runs(p, words, size)
         if b["kind"] == "caption":
             for r in p.runs:
                 r.italic = r.italic if r.italic is not None else None
@@ -364,8 +380,10 @@ def _right_aligned(words, c0, c1) -> bool:
 
 
 def _formula(doc, b, page, w, margins, gap) -> None:
-    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
-    from docx.shared import Pt
+    from lxml import etree
+
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
 
     el = omml(b["latex"]) if b.get("latex") else None
     if el is None:
@@ -373,22 +391,38 @@ def _formula(doc, b, page, w, margins, gap) -> None:
         return
     p = doc.add_paragraph()
     _space(p, gap, 11)
+
+    para = etree.SubElement(p._p, qn("m:oMathPara"))
+    if b.get("number"):
+        # numerisana jednačina kao u Wordu („…#(1)“): eqArr sa brojem, jednačina centrirana, broj desno
+        math = etree.SubElement(para, qn("m:oMath"))
+        arr = etree.SubElement(math, qn("m:eqArr"))
+        pr = etree.SubElement(arr, qn("m:eqArrPr"))
+        etree.SubElement(pr, qn("m:maxDist")).set(qn("m:val"), "1")
+        e = etree.SubElement(arr, qn("m:e"))
+        for child in list(el):
+            e.append(child)
+        e.append(_math_run("#"))
+        num = b["number"].strip()
+        inner = re.fullmatch(r"\((.+)\)", num)
+        if inner:
+            d = etree.SubElement(e, qn("m:d"))
+            etree.SubElement(d, qn("m:e")).append(_math_run(inner.group(1)))
+        else:
+            e.append(_math_run(num))
+    else:
+        para.append(el)
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+
+def _math_run(text: str):
     from lxml import etree
 
     from docx.oxml.ns import qn
 
-    if b.get("number"):
-        # jednačina u redu sa brojem desno: centriran tabulator za formulu, desni za broj
-        width = w - margins[0] - margins[2]
-        p.paragraph_format.tab_stops.add_tab_stop(Pt(width / 2), WD_TAB_ALIGNMENT.CENTER)
-        p.paragraph_format.tab_stops.add_tab_stop(Pt(width), WD_TAB_ALIGNMENT.RIGHT)
-        p.add_run("\t")
-        p._p.append(el)
-        p.add_run("\t" + b["number"])
-    else:
-        para = etree.SubElement(p._p, qn("m:oMathPara"))
-        para.append(el)
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r = etree.Element(qn("m:r"))
+    etree.SubElement(r, qn("m:t")).text = text
+    return r
 
 
 def _picture(doc, page, b, w, margins, gap) -> None:
