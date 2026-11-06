@@ -23,7 +23,7 @@ Potreban je Python 3.13 za Windows ARM64 (komanda `py`).
 ```powershell
 py -m pip install -r konverter\requirements.txt
 py -I -X utf8 konverter\ocr_models.py   # OCR i struktura strane (~300 MB, jednom; bez njih Windows OCR)
-# model formula (~330 MB) pravi toolsormule_onnx.py (uputstvo u zaglavlju); bez njega formule ostaju slike
+# model formula (~330 MB) pravi tools\formule_onnx.py (uputstvo u zaglavlju); bez njega formule ostaju slike
 py konverter\app.pyw                 # ili dvoklik na „Pokreni konverter.bat“
 ```
 
