@@ -330,8 +330,16 @@ def ocr_selftest(target: Path, pdf: Path, env: dict):
     logged = applog.read_text(encoding="utf-8", errors="replace") if applog.exists() else ""
     assert "OCR mehanizam: PP-OCR" in logged, logged[-3000:]          # ne tiho Windows OCR
     assert "PP-OCR nije" not in logged and "OCR strane" not in logged, logged[-3000:]
+    assert "Analiza strukture strane nije uspela" not in logged, logged[-3000:]
     out.unlink()
     print("  OCR u instaliranoj aplikaciji (PP-OCR, sken → izmenjivi PowerPoint): OK")
+    if OFFICE and (target / "modeli" / "layout_PP-DocLayoutV3.onnx").exists():
+        # sken -> Word iz strukture strane (python-docx, latex2mathml, MML2OMML) u zapakovanoj aplikaciji
+        selftest(target, env, "sken_docx", "docx", [scan])
+        logged = applog.read_text(encoding="utf-8", errors="replace")
+        assert "Word iz strukture skena:" in logged and "Word iz strukture skena nije uspeo" not in logged,             logged[-3000:]
+        scan.with_suffix(".docx").unlink()
+        print("  sken → Word iz strukture strane u instaliranoj aplikaciji: OK")
 
 
 def test_real_setup():

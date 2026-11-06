@@ -743,6 +743,7 @@ def _scan_word(pdf: Path, out: Path, progress=None) -> bool:
         import scan_docx
 
         scan_docx.build(_long(pdf), pages, _long(out), progress=progress)
+        log.info("Word iz strukture skena: %d strana", len(pages))
         return True
     except Exception:
         log.exception("Word iz strukture skena nije uspeo; koristi se Word")
