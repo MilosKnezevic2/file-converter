@@ -1,66 +1,100 @@
-# Konverter fajlova
+# File Converter
 
-Desktop aplikacija za Windows 11 (ARM64 i x64) koja pretvara fajlove lokalno, bez slanja na internet:
+A Windows 11 desktop app (ARM64 and x64) that converts documents **locally**: nothing is uploaded
+anywhere.
 
-- **PDF → Word, PowerPoint (izmenjivi ili kao slike), Excel (tabele), slike (PNG/JPG)**
-- **Word, PowerPoint, Excel, slike → PDF** (kvalitet, PDF/A, spajanje slika u jedan PDF)
-- OCR za skenirane PDF-ove (PP-OCR: latinica i ćirilica, podebljano/kurziv; rezerva Windows OCR) sa
-  strukturom strane: prave tabele (i bez ivica, sa spojenim ćelijama) u Wordu, Excelu i PowerPointu,
-  formule kao prave Word jednačine, naslovi, liste i slike na svom mestu,
-  automatska kontrola kvaliteta posle konverzije, izbor strana, PDF i Office fajlovi sa lozinkom
-- PDF alati (spajanje, deljenje, smanjivanje, rotacija i redosled strana), vodeni žig, brojevi
-  strana, zaštita PDF-a lozinkom
-- pregled pre i posle, istorija konverzija, praćenje fascikli, meni desnog klika u Exploreru,
-  tamni režim, srpski i engleski interfejs, automatsko ažuriranje, dnevnik grešaka
+- **PDF → Word, PowerPoint (editable or as images), Excel (tables), images (PNG/JPG)**
+- **Word, PowerPoint, Excel, images → PDF** (quality presets, PDF/A, many images into one PDF)
+- **Scanned PDFs (OCR)** with the page structure kept: real tables in Word, Excel and PowerPoint
+  (also borderless tables and merged cells), formulas as real Word equations, headings, lists and
+  pictures in place. Latin and Cyrillic script, bold and italic; Windows OCR as a fallback.
+- **Faithful PDF → PowerPoint/Word**: the PDF's own fonts embedded, charts rebuilt as real
+  PowerPoint charts, positions checked against an Office export
+- Automatic **quality check** after each conversion (missing text, misplaced text, visual
+  difference, numbers in Excel)
+- PDF tools (merge, split, compress, rotate, reorder pages), watermark, page numbers, password
+  protection; page ranges; password-protected PDF and Office files
+- Before/after preview, conversion history, watched folders, Explorer right-click menu, dark mode,
+  English and Serbian interface, automatic updates, error log
 
-Office konverzije koriste instalirani Microsoft Word, Excel i PowerPoint (skrivene instance preko
-COM-a); ostalo radi u Pythonu (PyMuPDF, pypdfium2, python-pptx, openpyxl, Pillow).
+Office conversions use the installed Microsoft Word, Excel and PowerPoint (hidden instances through
+COM); everything else runs in Python (PyMuPDF, pypdfium2, python-pptx, openpyxl, Pillow,
+onnxruntime).
 
-## Pokretanje iz izvora
+**Download and install:** see [INSTALL.md](INSTALL.md) or the
+[latest release](https://github.com/MilosKnezevic2/file-converter/releases/latest).
 
-Potreban je Python 3.13 za Windows ARM64 (komanda `py`).
+> The source code (identifiers, comments, tests) is written in Serbian; the user interface is
+> English by default, with Serbian available in Settings → Language.
+
+## How scanned pages are handled
+
+1. Text: PaddleOCR PP-OCRv6/v5 through onnxruntime (no OpenCV, so it also runs on Windows ARM64);
+   per-line script choice (Latin/Cyrillic), word boxes, skew correction, bold/italic detection.
+2. Page structure: PP-DocLayoutV3 finds titles, paragraphs, tables, formulas, figures and the
+   reading order.
+3. Tables: SLANet-plus gives rows, columns and merged cells; cell borders come from the lines on the
+   scan (bordered tables) or from the gaps between words (borderless tables).
+4. Formulas: PP-FormulaNet-plus S reads them as LaTeX, which becomes a native Word equation
+   (LaTeX → MathML → OMML).
+5. Word is built from this structure (headings, paragraphs, lists, tables, equations, pictures);
+   PowerPoint and Excel get real tables from a vector grid.
+
+All models are Apache 2.0 and run on the CPU; see [THIRD-PARTY-NOTICES](installer/THIRD-PARTY-NOTICES.txt).
+
+## Running from source
+
+Python 3.13 for Windows (ARM64 or x64) and Microsoft Office (for Word/PowerPoint/Excel
+conversions).
 
 ```powershell
 py -m pip install -r konverter\requirements.txt
-py -I -X utf8 konverter\ocr_models.py   # OCR i struktura strane (~300 MB, jednom; bez njih Windows OCR)
-# model formula (~330 MB) pravi tools\formule_onnx.py (uputstvo u zaglavlju); bez njega formule ostaju slike
-py konverter\app.pyw                 # ili dvoklik na „Pokreni konverter.bat“
+py -I -X utf8 konverter\ocr_models.py      # OCR and page-structure models (~300 MB, once)
+py konverter\app.pyw
 ```
 
-Argumenti komandne linije su opisani u `konverter\cli.py` (`--u docx --odmah fajl.pdf`, `--alati`,
-`--istorija`, `--pozadina`, `--samotest …`).
+Without the models, OCR falls back to Windows OCR. The formula model (~330 MB) has no official ONNX
+release; `tools\formule_onnx.py` converts it from the official Paddle weights (instructions at the
+top of the file). Without it, formulas stay as pictures.
 
-## Testovi
+Command-line arguments are described in `konverter\cli.py` (`--u docx --odmah file.pdf`,
+`--alati`, `--istorija`, `--pozadina`, `--samotest …`).
 
-Svaka funkcija ima samostalnu skriptu koja na kraju ispisuje „OK“:
+## Tests
+
+Every feature has a stand-alone script that prints `OK` at the end:
 
 ```powershell
 py -I -X utf8 konverter\tests\test_integracija.py
-py -I -X utf8 tools\i18n_check.py    # svi tekstovi imaju engleski prevod (nalaza: 0)
+py -I -X utf8 konverter\tests\test_struktura.py   # tables and formulas from scans
+py -I -X utf8 tools\i18n_check.py                 # every UI text has an English translation
 ```
 
-Testovi koji pokreću Word, Excel ili PowerPoint rade samo uz `KF_WORD=1` ili `--office`.
+Tests that drive Word, Excel or PowerPoint run only with `KF_WORD=1` / `KF_OFFICE=1` or `--office`.
 
-## Instaler
+## Building the installer
 
 ```powershell
 py -m pip install pyinstaller
-py -I -X utf8 installer\build.py      # nekoliko minuta; radi u %TEMP%\kf_build
+py -I -X utf8 installer\build.py      # a few minutes; works in %TEMP%\kf_build
 ```
 
-Arhitektura instalera je ona Pythona koji pokreće build: `py` daje ARM64, a Python 3.13 x64
-(`%LOCALAPPDATA%\Programs\Python\Python313-x64\python.exe`) daje `…-setup-<verzija>-x64.exe`.
-Build preuzima PP-OCR modele (uz SHA-256 proveru) i potpisuje fajlove ako je podešen `KF_SIGN_PFX`
-ili `KF_SIGN_THUMB`.
+The installer's architecture is that of the Python running the build (ARM64 or x64). The build
+downloads the models (SHA-256 checked) and signs the files when `KF_SIGN_PFX` or `KF_SIGN_THUMB` is
+set. The result is `dist\FileConverter-Setup-<version>-<arm64|x64>.exe`: a per-user install
+without administrator rights, with shortcuts, an entry in "Installed apps" and the right-click
+menu. Details (setup.exe arguments, uninstalling, what the build packs) are in
+`installer\README.md`; `konverter\tests\test_instaler.py` tests the installer under a test name.
 
-Rezultat je `dist\KonverterFajlova-setup-<verzija>.exe`: instalacija za trenutnog korisnika, bez
-administratorskih prava, sa prečicama, stavkom u „Instalirane aplikacije“ i menijem desnog klika.
-Detalji (argumenti `setup.exe`, deinstalacija, šta build pakuje) su u `installer\README.md`.
-Proveru instalera sa probnim imenom u `%TEMP%` radi `konverter\tests\test_instaler.py`.
+## Layout
 
-## Struktura
+- `konverter\` — the app (`app.pyw` is the entry point, `converter.py` the conversion core,
+  `ocr*.py` / `doc_structure.py` / `scan_docx.py` the scan pipeline), `konverter\tests\` tests,
+  `konverter\integration\` feature notes
+- `installer\` — build and installer, Windows 11 menu extension (`installer\shellext\`)
+- `tools\` — translation check, formula-model conversion
 
-- `konverter\` — aplikacija (`app.pyw` je ulaz, `converter.py` jezgro konverzije, ostali moduli
-  po funkciji), `konverter\tests\` testovi, `konverter\integration\` beleške o funkcijama
-- `installer\` — build i instaler
-- `tools\i18n_check.py` — provera prevoda
+## License
+
+GNU Affero General Public License v3 — see [LICENSE](LICENSE). File Converter uses PyMuPDF, which
+is AGPL; third-party licenses are listed in [THIRD-PARTY-NOTICES](installer/THIRD-PARTY-NOTICES.txt).

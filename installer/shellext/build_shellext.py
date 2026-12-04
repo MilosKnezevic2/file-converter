@@ -30,7 +30,7 @@ APPX_ARCH = {"x64": "x64"}
 sys.path.insert(0, str(ROOT / "konverter"))
 import version  # noqa: E402
 
-PUBLISHER = os.environ.get("KF_SIGN_SUBJECT", "CN=Konverter fajlova")
+PUBLISHER = os.environ.get("KF_SIGN_SUBJECT", "CN=File Converter")
 
 
 def vcvarsall() -> Path:
@@ -79,11 +79,11 @@ def build_test_tools(arch: str) -> tuple[Path, Path]:
     run_cl(arch, ["cl", "/nologo", "/O2", "/EHsc", "/MT", "/DUNICODE", "/D_UNICODE", "/utf-8",
                   f'"{HERE / "test_meni.cpp"}"', "/Fe:test_meni.exe"], out)
     run_cl(arch, ["cl", "/nologo", "/O2", "/MT", "/DUNICODE", "/D_UNICODE", "/utf-8",
-                  f'"{HERE / "stub_app.cpp"}"', '/Fe:"Konverter fajlova.exe"', "/link", "/SUBSYSTEM:WINDOWS",
+                  f'"{HERE / "stub_app.cpp"}"', '/Fe:"File Converter.exe"', "/link", "/SUBSYSTEM:WINDOWS",
                   "user32.lib"], out)
     for f in out.glob("*.obj"):
         f.unlink()
-    return out / "test_meni.exe", out / "Konverter fajlova.exe"
+    return out / "test_meni.exe", out / "File Converter.exe"
 
 
 def make_assets(arch: str):
@@ -135,7 +135,7 @@ def self_test(arch: str) -> bool:
     stage = Path(tempfile.mkdtemp(prefix="kf_meni_test_"))
     try:
         shutil.copy2(OUT / arch / "KonverterMeni.dll", stage / "KonverterMeni.dll")
-        shutil.copy2(stub, stage / "Konverter fajlova.exe")
+        shutil.copy2(stub, stage / "File Converter.exe")
         files = stage / "fajlovi"
         files.mkdir()
         for n in ("a.pdf", "b.docx", "slika.png", "beleska.txt"):

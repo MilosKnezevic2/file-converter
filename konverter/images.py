@@ -14,6 +14,7 @@ from pathlib import Path
 
 from applog import log
 from i18n import t, tn
+from version import APP_NAME
 
 IMAGE_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".webp",
              ".heic", ".heif"}
@@ -228,7 +229,7 @@ def images_to_pdf(files, dst, page: str = PAGE_FIT, orientation: str = ORIENT_AU
                     progress(done, len(files))
             if out is None:
                 out = _unique(dst / f"{group[0].stem}.pdf")
-            doc.set_metadata({"title": title or out.stem, "creator": "Konverter fajlova"})
+            doc.set_metadata({"title": title or out.stem, "creator": APP_NAME})
             try:
                 Path(_long(out)).write_bytes(doc.tobytes(garbage=3, deflate=True))
             except OSError as e:

@@ -36,6 +36,8 @@ from i18n import t
 from version import APP_ID, __version__
 
 KEY_URL = "azuriranje_url"
+# Podrazumevani manifest: GitHub izdanje (latest.json uz instalere); prazna adresa u podešavanjima isključuje
+DEFAULT_URL = "https://github.com/MilosKnezevic2/file-converter/releases/latest/download/latest.json"
 KEY_AUTO = "azuriranje_auto"
 KEY_LAST = "azuriranje_poslednja_provera"   # unix vreme poslednje automatske provere
 KEY_SKIP = "azuriranje_preskocena"          # verzija za koju je izabrano „Preskoči ovu verziju“
@@ -165,7 +167,8 @@ def _store(**values):
 
 
 def configured_url(settings: dict | None = None) -> str:
-    return str((settings if settings is not None else get_settings()).get(KEY_URL) or "").strip()
+    s = settings if settings is not None else get_settings()
+    return str(s.get(KEY_URL, DEFAULT_URL) or "").strip()
 
 
 def auto_enabled(settings: dict | None = None) -> bool:

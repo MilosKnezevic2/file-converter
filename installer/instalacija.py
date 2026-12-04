@@ -352,6 +352,29 @@ def delete_reg_key(key: str):
         pass
 
 
+def retarget_autostart(old_exe: Path, new_exe: Path, run_key: str = RUN_KEY) -> bool:
+    """Pokretanje sa Windowsom (praćenje fascikli) pokazuje na exe pod starim imenom: preusmeri ga."""
+    changed = False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0,
+                            winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+            i = 0
+            while True:
+                try:
+                    name, value, kind = winreg.EnumValue(k, i)
+                except OSError:
+                    break
+                i += 1
+                if isinstance(value, str) and os.path.normcase(str(old_exe)) in os.path.normcase(value):
+                    start = os.path.normcase(value).index(os.path.normcase(str(old_exe)))
+                    new = value[:start] + str(new_exe) + value[start + len(str(old_exe)):]
+                    winreg.SetValueEx(k, name, 0, kind, new)
+                    changed = True
+    except OSError:
+        return False
+    return changed
+
+
 def remove_autostart(folder: Path, run_key: str = RUN_KEY) -> bool:
     """„Pokreni sa Windowsom“ (praćenje fascikli) briše se samo ako pokreće exe iz ove fascikle."""
     root = os.path.normcase(str(Path(folder).resolve())) + os.sep
@@ -558,6 +581,10 @@ def install(payload: Path, opts: Options, progress=None, before_close=None) -> I
         _remove_file(old.desktop_lnk)
     if old and old.start_menu_lnk and Path(old.start_menu_lnk) != sm:
         _remove_file(old.start_menu_lnk)
+    if old and old.desktop_lnk and want_desktop and Path(old.desktop_lnk) != dl:
+        _remove_file(old.desktop_lnk)          # prečica pod starim imenom (npr. „Konverter fajlova“)
+    if old and old.exe and old.exe != exe_name:
+        retarget_autostart(target / old.exe, exe)
     info.save(target)
     write_uninstall_key(info, target, _folder_size_kb(target, files))
     if previous and previous.resolve() != target.resolve():

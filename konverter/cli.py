@@ -1,13 +1,13 @@
 """Argumenti komandne linije.
 
-    "Konverter fajlova.exe" --u docx --odmah "C:\\…\\ugovor.pdf"   (iz menija desnog klika)
-    "Konverter fajlova.exe" a.pdf b.docx                          (prevučeno na prečicu, „Pošalji u“)
-    "Konverter fajlova.exe" --registruj-meni | --odjavi-meni       (instaler)
-    "Konverter fajlova.exe" --samotest <log> <docx|pptx|xlsx|images>[:režim] [--lozinka L]
+    "File Converter.exe" --u docx --odmah "C:\\…\\ugovor.pdf"   (iz menija desnog klika)
+    "File Converter.exe" a.pdf b.docx                          (prevučeno na prečicu, „Pošalji u“)
+    "File Converter.exe" --registruj-meni | --odjavi-meni       (instaler)
+    "File Converter.exe" --samotest <log> <docx|pptx|xlsx|images>[:režim] [--lozinka L]
                             [--strane "1-3"] [--spoji] fajl…    (provera zapakovane aplikacije)
-    "Konverter fajlova.exe" --pozadina                             (pokretanje sa Windowsom, praćenje fascikli)
-    "Konverter fajlova.exe" --istorija | --alati [pdf…] | --pregled original [rezultat]
-    "Konverter fajlova.exe" --probna-greska tk|thread|glavni       (provera dnevnika i dijaloga greške)
+    "File Converter.exe" --pozadina                             (pokretanje sa Windowsom, praćenje fascikli)
+    "File Converter.exe" --istorija | --alati [pdf…] | --pregled original [rezultat]
+    "File Converter.exe" --probna-greska tk|thread|glavni       (provera dnevnika i dijaloga greške)
 
 Režim posle dvotačke: za xlsx „sheets|one|pick“, za pptx „editable|images“.
 """
@@ -20,6 +20,7 @@ from pathlib import Path
 
 import converter as cv
 from i18n import t
+from version import APP_NAME
 
 IMAGE_TARGETS = ("png", "jpg")
 TEST_ERROR_KINDS = ("tk", "thread", "glavni")
@@ -92,7 +93,7 @@ def _target(value: str) -> str:
 
 
 def _parser() -> _Parser:
-    p = _Parser(prog="Konverter fajlova", add_help=False, allow_abbrev=False)
+    p = _Parser(prog=APP_NAME, add_help=False, allow_abbrev=False)
     p.add_argument("--u", dest="target", type=_target, metavar="FORMAT")
     p.add_argument("--odmah", dest="now", action="store_true")
     p.add_argument("--registruj-meni", dest="register_menu", action="store_true")

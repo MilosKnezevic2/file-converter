@@ -12,7 +12,7 @@ py -I -X utf8 installer\build.py --meni ne  # paket ne poziva --registruj-meni
 ```
 
 Radi u `%TEMP%\kf_build` (kratka putanja), a rezultat je
-`dist\<APP_ID>-setup-<verzija>.exe` (npr. `dist\KonverterFajlova-setup-1.0.0.exe`).
+`dist\FileConverter-Setup-<verzija>-<arm64|x64>.exe` (npr. `dist\FileConverter-Setup-1.4.0-arm64.exe`).
 
 Koraci:
 1. aplikacija: PyInstaller onedir, `--windowed`, ikona, `--paths konverter`, `--hidden-import` za
@@ -37,7 +37,7 @@ Da li se posle instalacije poziva `"<exe>" --registruj-meni` određuje se automa
 | (ništa) | prozor: dobrodošlica, fascikla, prečica na radnoj površini, napredak, „Pokreni“ |
 | `--tiho` | bez prozora (automatsko ažuriranje); izlazni kod 0 = uspeh, 1 = greška, 2 = nema paketa |
 | `--bez-desktop-precice` | ne pravi (i ukloni postojeću) prečicu na radnoj površini |
-| `--putanja <dir>` | druga fascikla (podrazumevano prethodna lokacija ili `%LOCALAPPDATA%\Programs\Konverter fajlova`) |
+| `--putanja <dir>` | druga fascikla (podrazumevano prethodna lokacija ili `%LOCALAPPDATA%\Programs\File Converter`) |
 | `--pokreni` | posle instalacije pokreni aplikaciju (korisno uz `--tiho`) |
 | `--dnevnik <fajl>` | dopiši `OK <verzija> <fascikla>` ili `GREŠKA <poruka>` |
 
@@ -50,7 +50,7 @@ Instalacija:
 - ako aplikacija iz te fascikle radi, zatvara je (WM_CLOSE, pa posle 10 s na silu) — samo procese
   čiji je exe u toj fascikli;
 - briše samo fajlove koje je sama instalirala (`instalacija.json`); stara ručna instalacija
-  (`Konverter fajlova.exe` + `_internal`) se prepoznaje i zamenjuje; u tuđu fasciklu koja nije prazna
+  (`File Converter.exe` + `_internal`) se prepoznaje i zamenjuje; u tuđu fasciklu koja nije prazna
   ne instalira;
 - Start meni prečica, prečica na radnoj površini (pri nadogradnji samo ako je korisnik nije obrisao);
 - `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\<APP_ID>`: DisplayName, DisplayVersion,

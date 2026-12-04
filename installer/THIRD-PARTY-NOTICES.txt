@@ -1,0 +1,48 @@
+File Converter — third-party software and models
+=================================================
+
+File Converter is free software under the GNU Affero General Public License v3 (see LICENSE).
+Source code: https://github.com/MilosKnezevic2/file-converter
+
+It is built on the following open-source libraries (versions: konverter\requirements.txt).
+
+PyMuPDF (MuPDF) .......... GNU AGPL v3 or commercial license (Artifex Software)
+  Because PyMuPDF is AGPL, File Converter is AGPL as well: anyone who distributes it (or a
+  modified version) must offer the complete source code under the AGPL. A closed-source
+  (commercial) redistribution needs a commercial license from Artifex
+  (https://artifex.com/licensing).
+
+Other libraries (permissive licenses; attribution required):
+  pypdfium2 / PDFium ........ Apache 2.0 / BSD-3
+  python-pptx ............... MIT
+  python-docx ............... MIT
+  openpyxl .................. MIT
+  Pillow .................... MIT-CMU (HPND)
+  pillow-heif / libheif ..... BSD-3 / LGPL-3 (libheif as a dynamic library)
+  fontTools ................. MIT
+  lxml / libxml2 ............ BSD-3 / MIT
+  pywin32 ................... PSF
+  winrt (Windows OCR) ....... MIT
+  tkinterdnd2 / tkdnd ....... MIT / BSD
+  onnxruntime ............... MIT
+  numpy / scipy ............. BSD-3
+  latex2mathml .............. MIT
+  Python .................... PSF
+
+Recognition models (text, page layout, tables, formulas), all Apache 2.0
+(PaddlePaddle / PaddleOCR):
+  PP-OCRv6 (text detection, Latin script), PP-OCRv5 (Cyrillic), PP-LCNet (text line
+  orientation) — ONNX from RapidOCR v3.10.0
+  PP-DocLayoutV3 (page layout), SLANet-plus (table structure), PP-LCNet (bordered /
+  borderless table) — official PaddlePaddle ONNX releases
+  PP-FormulaNet-plus S (formula -> LaTeX) — converted from the official Paddle weights with
+  tools\formule_onnx.py
+  The exact files, SHA-256 hashes and download URLs are listed in modeli\izvori.txt.
+
+Word equations are produced with Microsoft Office's MML2OMML.XSL, which is used from the
+installed Office and is not shipped with File Converter.
+
+Fonts from PDFs: File Converter embeds into a Word/PowerPoint file only the glyphs that the
+PDF already contains, and only into that one document; it never installs fonts in Windows.
+For fonts whose license does not allow this, turn off "Original fonts from the PDF" in
+Settings → Conversion.

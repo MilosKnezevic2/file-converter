@@ -269,7 +269,8 @@ def test_install():
 def test_settings_and_auto():
     ui_common.save_settings({"tudji_kljuc": 1})
     s = updater.get_settings()
-    assert not updater.should_auto_check(s)                            # nema adrese = isključeno
+    assert updater.configured_url(s) == updater.DEFAULT_URL            # bez podešavanja: GitHub izdanje
+    assert not updater.should_auto_check({updater.KEY_URL: ""})        # prazna adresa = isključeno
     now = 1_800_000_000.0
     s = {updater.KEY_URL: f"{SRV}/m.json"}
     assert updater.auto_enabled(s) and updater.should_auto_check(s, now)

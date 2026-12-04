@@ -12,8 +12,8 @@
          IgnorableNamespaces="uap uap10 desktop4 desktop5 com rescap">
   <Identity Name="KonverterFajlova.Meni" Publisher="{PUBLISHER}" Version="{VERSION}" ProcessorArchitecture="{ARCH}" />
   <Properties>
-    <DisplayName>Konverter fajlova</DisplayName>
-    <PublisherDisplayName>Konverter fajlova</PublisherDisplayName>
+    <DisplayName>File Converter</DisplayName>
+    <PublisherDisplayName>File Converter</PublisherDisplayName>
     <Logo>meni\logo.png</Logo>
     <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
   </Properties>
@@ -29,8 +29,8 @@
     <rescap:Capability Name="unvirtualizedResources" />
   </Capabilities>
   <Applications>
-    <Application Id="KonverterFajlova" Executable="Konverter fajlova.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
-      <uap:VisualElements DisplayName="Konverter fajlova" Description="Konverter fajlova" BackgroundColor="transparent"
+    <Application Id="KonverterFajlova" Executable="File Converter.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements DisplayName="File Converter" Description="File Converter" BackgroundColor="transparent"
                           Square150x150Logo="meni\logo.png" Square44x44Logo="meni\logo44.png" AppListEntry="none" />
       <Extensions>
         <desktop4:Extension Category="windows.fileExplorerContextMenus">
@@ -42,7 +42,7 @@
         </desktop4:Extension>
         <com:Extension Category="windows.comServer">
           <com:ComServer>
-            <com:SurrogateServer DisplayName="Konverter fajlova — meni">
+            <com:SurrogateServer DisplayName="File Converter — menu">
               <com:Class Id="7B1D4E2A-6C3F-4A8B-9E51-2F0D6C8A4B17" Path="KonverterMeni.dll" ThreadingModel="STA" />
             </com:SurrogateServer>
           </com:ComServer>

@@ -49,13 +49,13 @@ def cli_flags(target: Path) -> list[str]:
             "--podesavanja-dir", str(TMP / "podesavanja"), "--bez-menija"]
 
 
-def fake_payload(name: str, ver: str, extra: dict[str, bytes]) -> Path:
+def fake_payload(name: str, ver: str, extra: dict[str, bytes], exe: str = EXE, app_name: str = TEST_NAME) -> Path:
     """Lažni paket: exe je kopija PING.EXE (da bi mogao da radi dok testiramo nadogradnju)."""
     path = TMP / name
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("paket.json", f'{{"app_name": "{TEST_NAME}", "app_id": "{TEST_ID}", "version": "{ver}", '
-                                  f'"exe": "{EXE}", "menu": false}}')
-        zf.write(PING, "app/" + EXE)
+        zf.writestr("paket.json", f'{{"app_name": "{app_name}", "app_id": "{TEST_ID}", "version": "{ver}", '
+                                  f'"exe": "{exe}", "menu": false}}')
+        zf.write(PING, "app/" + exe)
         zf.writestr("app/" + ins.UNINSTALL_EXE, b"MZ lazni deinstaler")
         for rel, data in extra.items():
             zf.writestr("app/" + rel, data)
@@ -234,6 +234,36 @@ def test_core():
     check_removed(TMP / "app2")
     assert not (TMP / "podesavanja").exists()
     print("  jezgro (instalacija, nadogradnja, deinstalacija): OK")
+
+
+def test_rename():
+    """Nadogradnja „Konverter fajlova“ -> „File Converter“: ista fascikla, novi exe, prečice pod
+    novim imenom (stare nestaju), pokretanje sa Windowsom pokazuje na novi exe."""
+    old = fake_payload("staro.zip", "1.3.0", {"_internal/a.txt": b"1"}, exe="Konverter fajlova.exe",
+                       app_name="Konverter fajlova TEST")
+    new = fake_payload("novo.zip", "1.4.0", {"_internal/a.txt": b"2"}, exe="File Converter.exe",
+                       app_name="File Converter TEST")
+    ins.install(old, options(app_name="Konverter fajlova TEST"))
+    assert (TMP / "desk" / "Konverter fajlova TEST.lnk").exists()
+    ins.install(new, options(app_name="File Converter TEST", desktop=None))
+    app = TMP / "app"
+    assert (app / "File Converter.exe").exists() and not (app / "Konverter fajlova.exe").exists()
+    for d in ("start", "desk"):
+        assert (TMP / d / "File Converter TEST.lnk").exists(), d
+        assert not (TMP / d / "Konverter fajlova TEST.lnk").exists(), d
+    assert reg_values(f"{REG_ROOT}\\{TEST_ID}")["DisplayName"][0] == "File Converter TEST"
+    # Run ključ: test ključ umesto pravog
+    run = REG_BASE + "\\Run"
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, run) as k:
+        winreg.SetValueEx(k, "KonverterFajlova", 0, winreg.REG_SZ, f'"{app / "Konverter fajlova.exe"}" --pozadina')
+        winreg.SetValueEx(k, "Drugo", 0, winreg.REG_SZ, '"C:\\Drugo\\x.exe"')
+    assert ins.retarget_autostart(app / "Konverter fajlova.exe", app / "File Converter.exe", run_key=run)
+    vals = reg_values(run)
+    assert vals["KonverterFajlova"][0] == f'"{app / "File Converter.exe"}" --pozadina', vals
+    assert vals["Drugo"][0] == '"C:\\Drugo\\x.exe"'
+    ins.uninstall(app, delete_settings=True)
+    check_removed(app)
+    print("  nadogradnja sa starim imenom (prečice, exe, pokretanje sa Windowsom): OK")
 
 
 def test_cli_dev():
@@ -490,6 +520,7 @@ def main():
     try:
         test_build_helpers()
         test_core()
+        test_rename()
         test_cli_dev()
         test_gui()
         test_real_setup()

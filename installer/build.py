@@ -16,7 +16,6 @@ import importlib.util
 import json
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -227,8 +226,7 @@ def add_modern_menu(app_dir: Path):
 
 
 def setup_name() -> str:
-    # ARM64 zadržava dosadašnje ime (ažuriranje ga traži), x64 dobija nastavak
-    return f"{version.APP_ID}-setup-{version.__version__}" + ("" if ARCH == "arm64" else f"-{ARCH}")
+    return f"{version.SETUP_BASE}-Setup-{version.__version__}-{ARCH}"
 
 
 # ---------------------------------------------------------------------- potpisivanje
@@ -289,7 +287,8 @@ def main(argv=None) -> int:
     sign([app_dir / f"{version.APP_NAME}.exe"])
     add_modern_menu(app_dir)
     add_ocr_models(app_dir)
-    shutil.copy2(INST / "LICENCE-TRECIH-STRANA.txt", app_dir / "LICENCE-TRECIH-STRANA.txt")
+    shutil.copy2(INST / "THIRD-PARTY-NOTICES.txt", app_dir / "THIRD-PARTY-NOTICES.txt")
+    shutil.copy2(ROOT / "LICENSE", app_dir / "LICENSE.txt")
     print("2/3 deinstalacija", flush=True)
     uninstaller = build_uninstaller(a.clean)
     sign([uninstaller])

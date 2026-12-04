@@ -22,6 +22,7 @@ SETTING_KEY = "jezik"
 ENV_KEY = "KONVERTER_JEZIK"
 SYSTEM, SR, EN = "sistem", "sr", "en"
 CHOICES = (SYSTEM, SR, EN)
+DEFAULT_CHOICE = EN        # bez izbora u podešavanjima: engleski (srpski i „kao sistem“ su izbor)
 LANGUAGES = (SR, EN)
 
 _language = SR
@@ -115,7 +116,7 @@ def resolve(choice: str | None) -> str:
 
 def choice_from(settings: dict | None) -> str:
     c = (settings or {}).get(SETTING_KEY)
-    return c if c in CHOICES else SYSTEM
+    return c if c in CHOICES else DEFAULT_CHOICE
 
 
 def init(settings: dict | None = None) -> str:
@@ -141,7 +142,7 @@ def save_choice(choice: str):
     from ui_common import load_settings, save_settings
 
     s = load_settings()
-    s[SETTING_KEY] = choice if choice in CHOICES else SYSTEM
+    s[SETTING_KEY] = choice if choice in CHOICES else DEFAULT_CHOICE
     save_settings(s)
 
 

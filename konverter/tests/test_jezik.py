@@ -275,8 +275,8 @@ def test_language_choice():
         assert i18n.init({"jezik": "en"}) == "en" and i18n.language() == "en"
         assert i18n.init({"jezik": "sr"}) == "sr"
         assert i18n.init({"jezik": "sistem"}) == system
-        assert i18n.init({"jezik": "de"}) == system and i18n.choice_from({"jezik": "de"}) == "sistem"
-        assert i18n.init({}) == system
+        assert i18n.init({"jezik": "de"}) == "en" and i18n.choice_from({"jezik": "de"}) == "en"
+        assert i18n.init({}) == "en"                     # podrazumevano: engleski
         os.environ[i18n.ENV_KEY] = "en"
         assert i18n.init({"jezik": "sr"}) == "en"
     finally:
@@ -301,7 +301,7 @@ def test_language_choice():
         s = ui_common.load_settings()
         assert s == {"pdf_target": "xlsx", "out_mode": "same", "jezik": "en"}, s
         i18n.save_choice("glupost")
-        assert ui_common.load_settings()["jezik"] == "sistem"
+        assert ui_common.load_settings()["jezik"] == "en"          # neispravan izbor: podrazumevani engleski
         assert i18n.init() in ("sr", "en")
     finally:
         ui_common.SETTINGS_FILE = orig

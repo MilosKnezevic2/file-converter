@@ -2,7 +2,7 @@
 //
 // IExplorerCommand (glavna stavka sa podmenijem) u COM DLL-u koji Windows učitava preko
 // „sparse“ MSIX paketa (AppxManifest.xml u istoj fascikli). DLL stoji u fascikli aplikacije:
-// klik pokreće „Konverter fajlova.exe“ iz te fascikle sa --u <cilj> --odmah i izabranim fajlovima.
+// klik pokreće „File Converter.exe“ iz te fascikle sa --u <cilj> --odmah i izabranim fajlovima.
 // Tekstovi su na jeziku iz podešavanja aplikacije (%APPDATA%\Konverter\podesavanja.json).
 //
 // Bez ATL/WRL: ručni IUnknown, da se DLL prevodi samo sa Windows SDK-om (cl + link).
@@ -36,7 +36,7 @@ static std::wstring ModuleDir() {
     return slash == std::wstring::npos ? L"." : p.substr(0, slash);
 }
 
-static std::wstring AppExe() { return ModuleDir() + L"\\Konverter fajlova.exe"; }
+static std::wstring AppExe() { return ModuleDir() + L"\\File Converter.exe"; }
 
 static bool English() {
     // podesavanja.json: "jezik": "en" | "sr" | "sistem"

@@ -371,7 +371,7 @@ def test_main_thread_crash():
 def test_system_info_and_messages():
     info = applog.system_info()
     assert list(info) == ["app", "windows", "arch", "python", "office", "language", "dpi"], info
-    assert info["app"].startswith("Konverter fajlova ") and info["windows"].startswith("Windows ")
+    assert info["app"].startswith("File Converter ") and info["windows"].startswith("Windows ")
     assert info["python"].startswith(sys.version.split()[0])
     assert "ARM64" in info["arch"] or "x64" in info["arch"], info["arch"]
     assert info["office"], "Office nije pronađen u registru (a instaliran je)"

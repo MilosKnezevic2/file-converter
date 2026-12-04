@@ -1,4 +1,4 @@
-// Zamena za „Konverter fajlova.exe“ u probi menija: upiše svoju komandnu liniju u %KF_STUB_OUT%.
+// Zamena za „File Converter.exe“ u probi menija: upiše svoju komandnu liniju u %KF_STUB_OUT%.
 #include <windows.h>
 #include <cstdio>
 
