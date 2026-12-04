@@ -388,7 +388,8 @@ def test_real_setup():
 
     # zapakovana aplikacija stvarno radi (PDF → Excel i izmenjivi PowerPoint, bez Office-a);
     # APPDATA u %TEMP% da se ne diraju prava podešavanja
-    env = dict(os.environ, APPDATA=str(TMP / "appdata"))
+    login_selftest(target)
+    env = dict(os.environ, APPDATA=str(TMP / "appdata"), KONVERTER_BEZ_PRIJAVE="1")   # prijava je proverena gore
     pdf = TMP / "probni.pdf"
     make_pdf(pdf)
     for tgt, ext in (("xlsx", ".xlsx"), ("pptx", ".pptx")):
@@ -462,6 +463,10 @@ def office_selftest(target: Path, pdf: Path, env: dict):
 
 
 def _visible_window(pid: int) -> bool:
+    return bool(_window_titles(pid))
+
+
+def _window_titles(pid: int) -> list[str]:
     import ctypes
     from ctypes import wintypes
 
@@ -471,12 +476,34 @@ def _visible_window(pid: int) -> bool:
     def cb(hwnd, _):
         p = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
-        if p.value == pid and user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd):
-            found.append(hwnd)
+        n = user32.GetWindowTextLengthW(hwnd)
+        if p.value == pid and user32.IsWindowVisible(hwnd) and n:
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            found.append(buf.value)
         return True
 
     user32.EnumWindows(cb, 0)
-    return bool(found)
+    return found
+
+
+def login_selftest(target: Path):
+    """Zapakovana aplikacija bez prijave prvo traži e-mail (prozor „Sign in — File Converter“),
+    a ne otvara glavni prozor. Server je nedostupna lokalna adresa: ništa ne ide na internet."""
+    if _other_instance_running():
+        print("  prijava u instaliranoj aplikaciji: PRESKOČENO (već radi jedan Konverter)")
+        return
+    env = dict(os.environ, APPDATA=str(TMP / "appdata_prijava"), KONVERTER_PRIJAVA_URL="http://127.0.0.1:9/exec")
+    env.pop("KONVERTER_BEZ_PRIJAVE", None)
+    proc = subprocess.Popen([str(target / EXE)], env=env)
+    try:
+        assert wait_until(lambda: _window_titles(proc.pid) or proc.poll() is not None, 60, 0.05)
+        titles = _window_titles(proc.pid)
+        assert titles and all("Sign in" in x for x in titles), titles
+    finally:
+        proc.kill()
+        proc.wait(10)
+    print("  instalirana aplikacija bez prijave traži e-mail: OK")
 
 
 def _other_instance_running() -> bool:

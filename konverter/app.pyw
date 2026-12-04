@@ -21,6 +21,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import account  # noqa: E402
+import account_ui  # noqa: E402
 import applog  # noqa: E402
 import batch_runner  # noqa: E402
 import cli  # noqa: E402
@@ -185,6 +187,8 @@ class App:
         settings_dialog.register_section(t("Praćenje fascikli"), watch_ui.WatchSection)
         settings_dialog.register_section(t("Ažuriranje"),
                                          update_ui.section_factory(self._quit_for_update, self._update_blocker))
+        if account.required() or account.signed_in():
+            settings_dialog.register_section(t("Nalog"), account_ui.section_factory(self.quit_app))
         settings_sections.register_last()
 
         root.title(t("Konverter fajlova"))
@@ -1614,6 +1618,19 @@ def main():
             root.iconbitmap(default=str(icon))
         except tk.TclError:
             pass
+    if not standalone and account.required():
+        if not account.signed_in():
+            # zvanična aplikacija bez prijave ne radi: prvo e-mail, pa glavni prozor
+            root.withdraw()
+            theme.apply_theme(root, theme.load_mode())
+            if not account_ui.sign_in(root):
+                log.info("Prijava otkazana; aplikacija se zatvara")
+                root.destroy()
+                single_instance.close()
+                return
+            if not opts.background:
+                root.deiconify()
+        account.start_heartbeat()
     app = App(root)
     theme.apply_theme(root, theme.load_mode())
     theme.add_listener(lambda eff: app._draw_drop(False))

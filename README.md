@@ -23,6 +23,9 @@ Office conversions use the installed Microsoft Word, Excel and PowerPoint (hidde
 COM); everything else runs in Python (PyMuPDF, pypdfium2, python-pptx, openpyxl, Pillow,
 onnxruntime).
 
+The official installer asks for an e-mail address once (the author's user list — see the
+[privacy notice](PRIVACY.md)); running from source does not.
+
 **Download and install:** see [INSTALL.md](INSTALL.md) or the
 [latest release](https://github.com/MilosKnezevic2/file-converter/releases/latest).
 

@@ -62,6 +62,9 @@ Explorer right-click menu (on Windows 11 under *Show more options*).
 
 ## 5. First start
 
+- **Sign in once with your e-mail address** (an internet connection is needed for this step). The
+  address is kept in the author's user list only to know who uses the app — see the
+  [privacy notice](PRIVACY.md). You can delete it any time in **Settings → Account → Delete my data**.
 - The interface is in **English**. To switch to Serbian: **Settings → Language**.
 - Drag files into the window (or use the right-click menu in Explorer), pick the target format and
   click **Convert**.
@@ -107,9 +110,12 @@ See [README.md](README.md#running-from-source).
 4. **Instalacija:** dvoklik na instaler. Ako se pojavi *„Windows je zaštitio vaš računar“*
    (SmartScreen), klikni **Više informacija → Ipak pokreni** — instaler nije potpisan sertifikatom.
    Aplikacija se instalira za trenutnog korisnika u `%LOCALAPPDATA%\Programs\File Converter`.
-5. **Jezik:** interfejs je na engleskom; srpski se bira u **Settings → Language → Srpski**.
-6. **Nadogradnja:** pokreni noviji instaler; podešavanja i istorija ostaju. Stara verzija pod imenom
+5. **Prijava:** pri prvom pokretanju upiši svoj e-mail (potreban je internet). Čuva se samo u
+   autorovoj listi korisnika ([obaveštenje o privatnosti](PRIVACY.md)); briše se u
+   **Settings → Account → Delete my data**.
+6. **Jezik:** interfejs je na engleskom; srpski se bira u **Settings → Language → Srpski**.
+7. **Nadogradnja:** pokreni noviji instaler; podešavanja i istorija ostaju. Stara verzija pod imenom
    „Konverter fajlova“ se sama nadograđuje (prečice dobijaju novo ime).
-7. **Deinstalacija:** Podešavanja → Aplikacije → Instalirane aplikacije → File Converter →
+8. **Deinstalacija:** Podešavanja → Aplikacije → Instalirane aplikacije → File Converter →
    Deinstaliraj.
-8. **Problemi:** dnevnik je u `%APPDATA%\Konverter\logs\konverter.log`.
+9. **Problemi:** dnevnik je u `%APPDATA%\Konverter\logs\konverter.log`.

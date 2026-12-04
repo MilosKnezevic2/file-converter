@@ -950,4 +950,43 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
         "Are you done and do you want to start a new conversion? The list will be cleared.",
     "Nova konverzija": "New conversion",
     "Zadrži listu": "Keep list",
+    # prijava e-mailom (account, account_ui)
+    "Prijava trenutno nije dostupna (adresa servera nije podešena).":
+        "Signing in is not available right now (the server address is not set).",
+    "Server za prijavu nije dostupan. Proveri internet vezu i pokušaj ponovo.":
+        "The sign-in server can't be reached. Check your internet connection and try again.",
+    "Server za prijavu je vratio neočekivan odgovor. Pokušaj ponovo malo kasnije.":
+        "The sign-in server returned an unexpected answer. Please try again a little later.",
+    "E-mail adresa nije ispravna.": "The e-mail address is not valid.",
+    "Prijava — File Converter": "Sign in — File Converter",
+    "Dobro došao u File Converter": "Welcome to File Converter",
+    "Za korišćenje aplikacije upiši svoju e-mail adresu. Čuva se samo da bi autor znao ko koristi aplikaciju; "
+    "ne deli se i ne koristi za reklame.":
+        "To use the app, enter your e-mail address. It is stored only so that the author knows who uses the "
+        "app; it is never shared or used for advertising.",
+    "E-mail adresa": "E-mail address",
+    "Slažem se da se moj e-mail čuva kako je opisano u": "I agree that my e-mail is stored as described in the",
+    "obaveštenju o privatnosti": "privacy notice",
+    "Nastavi": "Continue",
+    "Upiši ispravnu e-mail adresu (npr. ime@primer.com).": "Enter a valid e-mail address (e.g. name@example.com).",
+    "Za nastavak potvrdi saglasnost sa obaveštenjem o privatnosti.":
+        "To continue, confirm that you agree with the privacy notice.",
+    "Prijavljujem…": "Signing in…",
+    "Prijava nije uspela: {e}": "Signing in failed: {e}",
+    "(nije prijavljen)": "(not signed in)",
+    "Prijavljen e-mail": "Signed in as",
+    "E-mail, nasumični broj instalacije, verzija aplikacije, vrsta procesora i jezik čuvaju se u autorovoj "
+    "tabeli korisnika, uz datum prijave i poslednjeg korišćenja.":
+        "Your e-mail, a random installation ID, the app version, processor type and language are stored in "
+        "the author's user list, with the dates of sign-in and last use.",
+    "Obaveštenje o privatnosti": "Privacy notice",
+    "Obriši moje podatke": "Delete my data",
+    "Tvoj e-mail i podaci ove instalacije biće obrisani iz tabele korisnika. Aplikacija se zatim zatvara; "
+    "sledeći put ćeš morati ponovo da se prijaviš. Nastavi?":
+        "Your e-mail and this installation's data will be deleted from the user list. The app then closes; "
+        "next time you will have to sign in again. Continue?",
+    "Brišem…": "Deleting…",
+    "Brisanje nije uspelo: {e}": "Deleting failed: {e}",
+    "Tvoji podaci su obrisani. Aplikacija se sada zatvara.": "Your data has been deleted. The app will now close.",
+    "Nalog": "Account",
 }
