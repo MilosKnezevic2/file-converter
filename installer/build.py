@@ -168,6 +168,94 @@ def build_app(clean: bool) -> Path:
     return app_dir
 
 
+# ---------------------------------------------------------------------- C++ runtime u x64 paketu
+
+CRT_DLLS = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+            "concrt140.dll")
+MACHINE = {"x64": 0x8664, "arm64": 0xAA64}
+
+
+def x64_crt_dir() -> Path | None:
+    """Pravi x64 Visual C++ runtime iz Visual Studio (Build Tools) VC\\Redist — najnovija verzija."""
+    found = []
+    for root in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        if root:
+            found += Path(root).glob("Microsoft Visual Studio/*/*/VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT")
+    found = [d for d in found if (d / "msvcp140.dll").exists() and (d / "vcruntime140.dll").exists()]
+
+    def ver(d: Path):
+        return tuple(int(x) for x in re.findall(r"\d+", d.parent.parent.name)[:4])
+
+    return max(found, key=ver) if found else None
+
+
+def pe_info(path: Path) -> tuple[int, bool] | None:
+    """(mašina iz PE zaglavlja, ARM64X/ARM64EC hibrid) ili None ako fajl nije PE."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+            if head[:2] != b"MZ":
+                return None
+            off = int.from_bytes(head[0x3C:0x40], "little")
+            f.seek(off)
+            hdr = f.read(24)
+            if hdr[:4] != b"PE\0\0":
+                return None
+            machine = int.from_bytes(hdr[4:6], "little")
+            nsec = int.from_bytes(hdr[6:8], "little")
+            opt = int.from_bytes(hdr[20:22], "little")
+            f.seek(off + 24 + opt)
+            secs = f.read(40 * nsec)
+    except OSError:
+        return None
+    names = {secs[i * 40:i * 40 + 8].rstrip(b"\0") for i in range(nsec)}
+    return machine, b".a64xrm" in names
+
+
+def fix_x64_runtime(app_dir: Path):
+    """x64 paket pravljen na Windows-u za ARM: PyInstaller uzme C++ runtime iz System32, a tamo su
+    ARM64X (hibridne) verzije koje pod emulacijom rade, ali na pravom x64 procesoru ne mogu da se
+    učitaju („DLL initialization routine failed“ za PyMuPDF, pywin32, numpy). Zato se zamenjuju
+    pravim x64 fajlovima iz VC\\Redist, pa se proverava da u paketu nema nijednog ARM fajla."""
+    if ARCH != "x64":
+        return
+    internal = app_dir / "_internal"
+    crt = x64_crt_dir()
+    if crt is None:
+        raise SystemExit("Nema x64 Visual C++ runtime-a (Visual Studio Build Tools, VC\\Redist\\MSVC\\…\\x64): "
+                         "bez njega x64 paket ne radi na pravom x64 računaru.")  # i18n: ne
+    existing = {p.name.lower(): p for p in internal.iterdir() if p.is_file()}
+    for name in CRT_DLLS:
+        src = crt / name
+        if not src.exists():
+            continue
+        old = existing.get(name)
+        if old is not None:
+            old.unlink()
+        shutil.copy2(src, internal / name)
+    print(f"  x64 C++ runtime: {crt.parent.parent.name}", flush=True)  # i18n: ne
+    check_arch(app_dir)
+
+
+def check_arch(folder: Path, arch: str | None = None, allow: tuple[str, ...] = ("KonverterMeni.dll",)):
+    """Svaki .exe/.dll/.pyd u paketu mora biti za arhitekturu build-a (x64: bez ARM64X hibrida)."""
+    arch = arch or ARCH
+    want = MACHINE[arch]
+    bad = []
+    for p in folder.rglob("*"):
+        if p.suffix.lower() not in (".exe", ".dll", ".pyd") or p.name in allow:
+            continue
+        info = pe_info(p)
+        if info is None:
+            continue
+        machine, hybrid = info
+        if arch == "x64" and (machine != want or hybrid):
+            bad.append(f"{p.relative_to(folder)} ({hex(machine)}{', ARM64X' if hybrid else ''})")
+    if bad:
+        raise SystemExit("U x64 paketu su fajlovi za ARM, ne rade na pravom x64 računaru:\n  "  # i18n: ne
+                         + "\n  ".join(bad[:20]))
+
+
 def build_uninstaller(clean: bool) -> Path:
     pyinstaller("--name", "Deinstaliraj", "--onefile", "--windowed", "--icon", str(ICON),
                 "--paths", str(SRC), "--paths", str(INST), "--add-data", f"{ICON};.",
@@ -284,6 +372,7 @@ def main(argv=None) -> int:
     app_dir = build_app(a.clean)
     if not (app_dir / f"{version.APP_NAME}.exe").exists():
         raise SystemExit("Nema exe-a aplikacije posle build-a.")
+    fix_x64_runtime(app_dir)
     sign([app_dir / f"{version.APP_NAME}.exe"])
     add_modern_menu(app_dir)
     add_ocr_models(app_dir)
