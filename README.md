@@ -5,6 +5,8 @@ anywhere.
 
 - **PDF → Word, PowerPoint (editable or as images), Excel (tables), images (PNG/JPG)**
 - **Word, PowerPoint, Excel, images → PDF** (quality presets, PDF/A, many images into one PDF)
+- **Any supported file into any other format**: pick Word, PowerPoint, Excel, PDF or images once for the
+  whole list (e.g. Word → PowerPoint goes through PDF); reorder and remove files before converting
 - **Scanned PDFs (OCR)** with the page structure kept: real tables in Word, Excel and PowerPoint
   (also borderless tables and merged cells), formulas as real Word equations, headings, lists and
   pictures in place. Latin and Cyrillic script, bold and italic; Windows OCR as a fallback.
