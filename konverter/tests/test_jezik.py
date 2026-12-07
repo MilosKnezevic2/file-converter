@@ -256,7 +256,9 @@ def test_t_and_tn():
     assert i18n.tn(1, *key) == "Skipped 1 unsupported file."
     assert i18n.tn(21, *key) == "Skipped 21 unsupported files."
     assert i18n.tn(0, *key) == "Skipped 0 unsupported files."
-    assert i18n.tn(5, *sr) == "5 fajlova"                                   # bez prevoda: srpski oblik
+    assert i18n.tn(5, *sr) == "5 files"                                     # „{n} fajl“ ima prevod
+    raw = ("{n} stvarčica", "{n} stvarčice", "{n} stvarčica")
+    assert i18n.tn(5, *raw) == "5 stvarčica"                                # bez prevoda: srpski oblik
     assert i18n.t(key[0], n=1) == "Skipped 1 unsupported file."             # tn-ključ preko t(): jednina
     assert [i18n.plural_form(n, "en") for n in (0, 1, 2)] == [1, 0, 1]
     i18n.set_language("sr")
@@ -501,7 +503,7 @@ def test_integration_copy():
     assert en["title"] == "File Converter" and sr["title"] == "Konverter fajlova", (en["title"], sr["title"])
     assert (en["go"], en["status"], en["heading"]) == ("Convert", "Ready.", "FILE"), en
     assert (sr["go"], sr["status"], sr["heading"]) == ("Konvertuj", "Spremno.", "FAJL"), sr
-    assert en["empty"].startswith("No files yet") and en["hint"].endswith("always go to PDF."), en
+    assert en["empty"].startswith("No files yet") and en["hint"].endswith("are converted through PDF."), en
     assert en["hint"].startswith("Each table goes to its own sheet"), en["hint"]          # pdf_target = xlsx
     assert en["lang"] == ["Same as system", "Srpski", "English"] and en["lang_value"] == "en", en
     assert sr["lang"] == ["Kao sistem", "Srpski", "English"] and sr["lang_value"] == "sr", sr

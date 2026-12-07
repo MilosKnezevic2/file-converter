@@ -3,7 +3,7 @@
     "File Converter.exe" --u docx --odmah "C:\\…\\ugovor.pdf"   (iz menija desnog klika)
     "File Converter.exe" a.pdf b.docx                          (prevučeno na prečicu, „Pošalji u“)
     "File Converter.exe" --registruj-meni | --odjavi-meni       (instaler)
-    "File Converter.exe" --samotest <log> <docx|pptx|xlsx|images>[:režim] [--lozinka L]
+    "File Converter.exe" --samotest <log> <docx|pptx|xlsx|pdf|images>[:režim] [--lozinka L]
                             [--strane "1-3"] [--spoji] fajl…    (provera zapakovane aplikacije)
     "File Converter.exe" --pozadina                             (pokretanje sa Windowsom, praćenje fascikli)
     "File Converter.exe" --istorija | --alati [pdf…] | --pregled original [rezultat]
@@ -125,8 +125,8 @@ def parse(argv: list[str], cwd: str | Path | None = None) -> Options:
         log, target = ns.samotest
         target, _, mode = target.lower().partition(":")
         target = _ALIASES.get(target, target)
-        if target not in (cv.WORD, cv.PPT, cv.EXCEL, cv.IMAGES):
-            raise CliError(t("--samotest prima docx, pptx, xlsx ili images"))
+        if target not in (cv.WORD, cv.PPT, cv.EXCEL, cv.PDF, cv.IMAGES):
+            raise CliError(t("--samotest prima docx, pptx, xlsx, pdf ili images"))
         opts.selftest = SelfTest(Path(log) if Path(log).is_absolute() else base / log, target,
                                  [str(f) for f in files], mode=mode or None, password=ns.lozinka,
                                  pages=ns.strane or "", merge=ns.spoji)

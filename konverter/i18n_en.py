@@ -94,7 +94,7 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "Neispravan poziv programa: {m}": "Invalid program arguments: {m}",
     "nepoznat format „{v}“ (dozvoljeno: {ok})": "unknown format “{v}” (allowed: {ok})",
     "--registruj-meni i --odjavi-meni ne mogu zajedno": "--registruj-meni and --odjavi-meni can't be used together",
-    "--samotest prima docx, pptx, xlsx ili images": "--samotest accepts docx, pptx, xlsx or images",
+    "--samotest prima docx, pptx, xlsx, pdf ili images": "--samotest accepts docx, pptx, xlsx, pdf or images",
 
     # ------------------------------------------------------------ history_window.py
     "danas {hm}": "today {hm}",

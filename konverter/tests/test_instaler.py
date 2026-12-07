@@ -448,7 +448,7 @@ def office_selftest(target: Path, pdf: Path, env: dict):
         selftest(target, env, f"izvor_{tgt}", tgt, [pdf])
         shutil.move(pdf.with_suffix("." + tgt), off / name)
     sources = sorted(off.iterdir())
-    selftest(target, env, "office_pdf", "docx", sources)
+    selftest(target, env, "office_pdf", "pdf", sources)
     import pymupdf
 
     for src in sources:
