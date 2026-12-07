@@ -28,7 +28,7 @@ from i18n import t
 from version import APP_ID, __version__
 
 # Web app adresa Apps Script-a (Deploy → Web app); javna je, kao i u svakoj aplikaciji koja šalje podatke
-ENDPOINT = ""
+ENDPOINT = "https://script.google.com/macros/s/AKfycbw_nroeDEzDpsRv36o2UqlkOKI7SK1-Dt2GPO-MWdoiS21Cam9tKPygk6VEhZwcn6WK/exec"
 PRIVACY_URL = "https://github.com/MilosKnezevic2/file-converter/blob/main/PRIVACY.md"
 KEY_EMAIL = "korisnik_email"
 KEY_ID = "korisnik_id"
