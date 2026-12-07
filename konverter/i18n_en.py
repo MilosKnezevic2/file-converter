@@ -930,4 +930,24 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
         "PDF → PowerPoint and PDF → Word (exact look): after converting, PowerPoint or Word lays out the "
         "document and every line of text is moved exactly to its place in the PDF. Slower, but the most "
         "faithful layout.",
+    # glavni prozor: „Konvertuj fajl(ove) u:“, redosled, nova konverzija
+    "Konvertuj fajl u:": "Convert file to:",
+    "Konvertuj fajlove u:": "Convert files to:",
+    "↓ Dole": "↓ Down",
+    "↑ Gore": "↑ Up",
+    "{n} fajl": ("{n} file", "{n} files"),
+    "Svaka strana postaje posebna slika (ime_str-001.png …) u izabranoj rezoluciji.":
+        "Every page becomes a separate image (name_str-001.png …) in the chosen resolution.",
+    "Word, PowerPoint, Excel i slike postaju PDF (kvalitet i PDF/A su u Podešavanjima → PDF).":
+        "Word, PowerPoint, Excel and images become PDF (quality and PDF/A are in Settings → PDF).",
+    "Word, PowerPoint, Excel i slike se pretvaraju preko PDF-a.":
+        "Word, PowerPoint, Excel and images are converted through PDF.",
+    "Već je {fmt} — izaberi drugi format": "Already {fmt} — choose another format",
+    "Konverzija je završena: {done} uspešno, {errors} sa greškom.":
+        "Conversion finished: {done} succeeded, {errors} failed.",
+    "Konverzija je završena: {done} uspešno.": "Conversion finished: {done} succeeded.",
+    "Da li si završio i želiš novu konverziju? Lista će biti očišćena.":
+        "Are you done and do you want to start a new conversion? The list will be cleared.",
+    "Nova konverzija": "New conversion",
+    "Zadrži listu": "Keep list",
 }

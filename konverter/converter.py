@@ -63,13 +63,28 @@ def kind_of(path: str | Path) -> str | None:
     return None
 
 
+CHOICES = (WORD, PPT, EXCEL, PDF, IMAGES)   # izbor „Konvertuj u:“
+
+
+def same_kind(kind: str | None, target: str) -> bool:
+    """Fajl je već u tom formatu (Word u Word, slika u slike)."""
+    return target == kind or (kind == IMAGE and target == IMAGES)
+
+
 def is_supported(kind: str | None, target: str) -> bool:
-    """PDF ide u Word/PowerPoint/Excel/slike, a Office fajlovi i slike u PDF."""
-    if kind is None:
+    """Svaki podržan fajl ide u svaki drugi format: PDF direktno, a Word/PowerPoint/Excel/slike u
+    nešto drugo osim PDF-a preko PDF-a (npr. Word -> PDF -> PowerPoint). Isti format se preskače."""
+    if kind is None or target not in (WORD, PPT, EXCEL, PDF, IMAGES):
         return False
     if kind == PDF:
-        return target in (WORD, PPT, EXCEL, IMAGES)
-    return target == PDF
+        return target != PDF
+    return not same_kind(kind, target)
+
+
+def target_for_choice(path: str | Path, choice: str) -> str | None:
+    """Cilj za fajl iz izbora „Konvertuj u:“; None kad je fajl već u tom formatu ili nije podržan."""
+    kind = kind_of(path)
+    return choice if is_supported(kind, choice) else None
 
 
 def target_for(path: str | Path, pdf_target: str) -> str | None:
@@ -1043,7 +1058,8 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
             ocr_enabled: bool = True, ocr_lang: str | None = None, ocr_progress=None,
             image_opts: dict | None = None, excel_selected: list[int] | None = None,
             excel_one_sheet: bool = False, slide_size: str = SLIDE_SIZE_AUTO,
-            opts: "oo.OutputOptions | None" = None, n: int = 1, ask=None, reserved: set | None = None) -> Path:
+            opts: "oo.OutputOptions | None" = None, n: int = 1, ask=None, reserved: set | None = None,
+            _origin: Path | None = None) -> Path:
     """Konvertuje jedan fajl i vraća putanju rezultata.
 
     pages: „1-3, 8“ (strane PDF-a; za Office strane PDF-a koji nastaje; prazno = sve).
@@ -1052,7 +1068,8 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
     ocr_*: skenirani PDF prvo dobija tekstualni sloj (ocr.py).
     image_opts: {"fmt", "dpi", "page", "orientation", "margin_mm"} za slike.
     opts, n, ask, reserved: ime i odredište izlaza (output_options); n je redni broj u seriji.
-    Kad izlaz postoji i izabrano je „Preskoči“, diže oo.Skipped (nije ConversionError)."""
+    Kad izlaz postoji i izabrano je „Preskoči“, diže oo.Skipped (nije ConversionError).
+    _origin: pravi izvor kada je src međukorak (PDF) u lancu Word/PowerPoint/Excel/slike -> drugi format."""
     src = _abspath(src)
     if not os.path.exists(_long(src)):
         raise ConversionError(t("Fajl ne postoji."))
@@ -1062,6 +1079,23 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
     if not is_supported(kind, target):
         raise ConversionError(t("Konverzija {src} → {dst} nije podržana.", src=TARGET_LABELS[kind],
                                  dst=TARGET_LABELS.get(target, target)))
+
+    if kind != PDF and target != PDF:
+        # Word/PowerPoint/Excel/slike u drugi format: prvo PDF (privremeno), pa PDF u cilj
+        import tempfile
+
+        tmp = Path(tempfile.mkdtemp(prefix="konv_lanac_"))
+        try:
+            mid = convert(session, src, PDF, out_dir=tmp, password=password, ask_password=ask_password,
+                          image_opts=image_opts)
+            return convert(session, mid, target, out_dir or src.parent, progress, ppt_mode, pptx_fonts=pptx_fonts,
+                           pptx_refine=pptx_refine, word_mode=word_mode, pages=pages, ocr_enabled=ocr_enabled,
+                           ocr_lang=ocr_lang, ocr_progress=ocr_progress, image_opts=image_opts,
+                           excel_selected=excel_selected, excel_one_sheet=excel_one_sheet, slide_size=slide_size,
+                           opts=opts, n=n, ask=ask, reserved=reserved, _origin=src)
+        finally:
+            _rmtree(tmp)
+    origin = _abspath(_origin) if _origin else src
 
     folder = _abspath(out_dir) if out_dir else src.parent
     try:
@@ -1078,9 +1112,9 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
                                    opts, n, ask, reserved)
 
     if opts is None:
-        final = oo.numbered(folder / f"{src.stem}.{target}")
+        final = oo.numbered(folder / f"{origin.stem}.{target}")
     else:
-        name = oo.render_name(src, target, opts, n)
+        name = oo.render_name(origin, target, opts, n)
         final = oo.resolve_destination(folder, name, opts, ask=ask, reserved=reserved)
         if final is None:
             raise oo.Skipped(name)
@@ -1152,7 +1186,7 @@ def convert(session: OfficeSession | None, src: str | Path, target: str, out_dir
         _cleanup(dst)
         raise ConversionError(t("Konverzija nije napravila izlazni fajl."))
     final = _finalize(dst, final)
-    _after_file(src, final, opts)
+    _after_file(origin, final, opts)
     return final
 
 

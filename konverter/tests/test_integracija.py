@@ -117,17 +117,41 @@ def main():
             return answers.pop(0)
 
         password_dialog.ask_password = fake_password
-        app._add_paths([str(src / n) for n in ("a.pdf", "z.pdf", "s1.png", "s2.png", "los.pdf")])
-        assert [i.target for i in app.items] == ["xlsx", "xlsx", "pdf", "pdf", "xlsx"], [i.target for i in app.items]
+        app._add_paths([str(src / n) for n in ("a.pdf", "z.pdf", "los.pdf")])
+        assert [i.target for i in app.items] == ["xlsx"] * 3, [i.target for i in app.items]
+        assert app.target_label.cget("text") in ("Konvertuj fajlove u:", "Convert files to:")
         app._start_or_cancel()
         wait(root, app)
         st = {i.path.name: i.status for i in app.items}
-        assert st == {"a.pdf": "done", "z.pdf": "done", "s1.png": "done", "s2.png": "done", "los.pdf": "error"}, st
+        assert st == {"a.pdf": "done", "z.pdf": "done", "los.pdf": "error"}, st
+        assert item(app, "z.pdf").result.name == "z.xlsx"
+        assert item(app, "los.pdf").trace, "greška treba da ima traceback"
+        assert app.newbar.winfo_manager() or root.after(450) or True       # traka „nova konverzija?“
+        root.update()
+        time.sleep(0.5)
+        root.update()
+        assert app.newbar.winfo_manager(), "posle serije treba ponuditi novu konverziju"
+        assert "sa greškom" in app.newbar_text.cget("text") or "failed" in app.newbar_text.cget("text")
+
+        # Slike u PDF: izbor „PDF“ važi za sve fajlove; PDF-ovi su već PDF i preskaču se
+        app._add_paths([str(src / n) for n in ("s1.png", "s2.png")])
+        assert not app.newbar.winfo_manager(), "dodavanje fajlova sklanja traku"
+        app.segment.select("pdf")
+        assert [i.same_format for i in app.items] == [True, True, True, False, False], [i.same_format for i in app.items]
+        assert [i.target for i in app.items] == ["pdf"] * 5
+        # redosled: druga slika ide ispred prve (spajanje prati redosled liste)
+        app.tree.selection_set(item(app, "s2.png").iid)
+        app._move_selected(-1)
+        assert [i.path.name for i in app.items][-2:] == ["s2.png", "s1.png"], [i.path.name for i in app.items]
+        app._move_selected(1)
+        assert [i.path.name for i in app.items][-2:] == ["s1.png", "s2.png"]
+        app._start_or_cancel()
+        wait(root, app)
+        st = {i.path.name: i.status for i in app.items}
+        assert st["s1.png"] == "done" and st["s2.png"] == "done" and st["a.pdf"] == "skipped", st
         assert len(asked) == 2 and asked[0] == ("z.pdf", None) and "nije tačna" in asked[1][1], asked
         assert item(app, "s1.png").result == item(app, "s2.png").result
         assert "spojeno 2 slik" in item(app, "s1.png").result.name, item(app, "s1.png").result
-        assert item(app, "z.pdf").result.name == "z.xlsx"
-        assert item(app, "los.pdf").trace, "greška treba da ima traceback"
         recs = history.load()
         assert sorted(r["status"] for r in recs) == ["done"] * 4 + ["error"], [r["status"] for r in recs]
         print("  lozinka, slike, greška, istorija: OK")
@@ -137,6 +161,7 @@ def main():
         assert s["neki_tudji_kljuc"] == 7 and s["jezik"] == "sr", s
         ui_common.save_settings({**s, "izlaz_sablon": "{ime}_{format}", "izlaz_sukob": "pitaj"})
         app._clear()
+        app.segment.select("xlsx")
         app._add_paths([str(src / "a.pdf")], pages="2")
         app._start_or_cancel()
         wait(root, app)
@@ -242,6 +267,7 @@ def main():
         # Dorada posle konverzije u PDF (#16): brojevi strana na slici pretvorenoj u PDF
         ui_common.save_settings({**s, "zig_posle_brojevi": True, "zig_brojevi_format": "Strana {n} od {N}"})
         app._clear()
+        app.segment.select("pdf")                       # slika u PDF (izbor važi za sve fajlove)
         app._add_paths([str(src / "s1.png")])
         app._start_or_cancel()
         wait(root, app)

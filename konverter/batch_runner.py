@@ -74,10 +74,10 @@ pdf_printer = cv.pdf_printer
 
 
 def needs_office(item) -> bool:
-    """Office → PDF i PDF → Word rade preko Office-a; ostalo je čist Python."""
+    """Office → PDF (i Office → bilo šta, preko PDF-a) i PDF → Word rade preko Office-a; ostalo je Python."""
     if item.target == cv.WORD:
         return True
-    return item.target == cv.PDF and cv.kind_of(item.path) in _OFFICE_KINDS
+    return cv.kind_of(item.path) in _OFFICE_KINDS
 
 
 def default_workers(n_items: int = MAX_WORKERS) -> int:

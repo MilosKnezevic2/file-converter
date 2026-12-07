@@ -76,6 +76,7 @@ class Item:
     out_dir: Path | None = None     # samo za praćenje fascikli: izlaz iz pravila
     watch_target: str | None = None  # cilj iz pravila praćenja; None = fajl nije iz praćenja
     quality: dict | None = None     # izveštaj kontrole kvaliteta (quality.assess)
+    same_format: bool = False       # fajl je već u izabranom formatu (npr. Word u Word): preskače se
 
 
 class _PasswordPrompt:
@@ -234,12 +235,15 @@ class App:
             self.drop.dnd_bind("<<DropLeave>>", lambda e: (self._draw_drop(False), e.action)[1])
             self.drop.dnd_bind("<<Drop>>", self._on_drop)
 
-        # Cilj za PDF levo, strane desno (poruka polja raste ulevo, pa se polje ne pomera dok se kuca)
+        # Cilj levo (svi fajlovi u izabrani format), strane desno (poruka polja raste ulevo)
         opts = tk.Frame(wrap, bg=C["bg"])
         opts.pack(fill="x")
-        tk.Label(opts, text=t("PDF pretvori u:"), font=(ui.FONT, 10, "bold"), bg=C["bg"], fg=C["text"]).pack(side="left")
+        self.target_label = tk.Label(opts, text=t("Konvertuj fajl u:"), font=(ui.FONT, 10, "bold"), bg=C["bg"],
+                                     fg=C["text"])
+        self.target_label.pack(side="left")
         self.segment = Segmented(opts, [(cv.WORD, "Word"), (cv.PPT, "PowerPoint"), (cv.EXCEL, "Excel"),
-                                        (cv.IMAGES, t("Slike"))], self.pdf_target, self._on_target_change)
+                                        (cv.PDF, "PDF"), (cv.IMAGES, t("Slike"))], self.pdf_target,
+                                 self._on_target_change)
         self.segment.pack(side="left", padx=(px(10), 0))
         self.pages_msg = tk.Label(opts, text="", font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], anchor="e")
         self.pages_error: str | None = None
@@ -297,9 +301,21 @@ class App:
         self._refresh_badge()
         self._update_hint()
 
+        # Traka liste: koliko fajlova, redosled i uklanjanje izabranih
+        listbar = tk.Frame(wrap, bg=C["bg"])
+        listbar.pack(fill="x", pady=(px(12), 0))
+        self.list_count = tk.Label(listbar, text="", font=(ui.FONT, 10, "bold"), bg=C["bg"], fg=C["text"])
+        self.list_count.pack(side="left")
+        self.btn_remove = FlatButton(listbar, t("Ukloni izabrane"), self._remove_selected)
+        self.btn_remove.pack(side="right")
+        self.btn_down = FlatButton(listbar, t("↓ Dole"), lambda: self._move_selected(1))
+        self.btn_down.pack(side="right", padx=(0, px(8)))
+        self.btn_up = FlatButton(listbar, t("↑ Gore"), lambda: self._move_selected(-1))
+        self.btn_up.pack(side="right", padx=(0, px(8)))
+
         # Lista fajlova
         card = tk.Frame(wrap, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
-        card.pack(fill="both", expand=True, pady=(px(12), 0))
+        card.pack(fill="both", expand=True, pady=(px(6), 0))
         self.card = card
         style = ttk.Style()
         style.theme_use("clam")
@@ -307,7 +323,8 @@ class App:
                         rowheight=px(30), font=(ui.FONT, 10), borderwidth=0)
         style.configure("K.Treeview.Heading", background=C.get("heading", "#F0F2F7"), foreground=C["muted"],
                         font=(ui.FONT, 8, "bold"), relief="flat", padding=(px(8), px(5)))
-        style.map("K.Treeview", background=[("selected", C["accent_soft"])])
+        style.map("K.Treeview", background=[("selected", C["accent_soft"])],
+                  foreground=[("selected", C["text"])])        # izabran red ostaje čitljiv
         style.map("K.Treeview.Heading", background=[("active", C.get("heading_active", "#E6E9F1"))])
         style.layout("K.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         trough = C.get("trough", "#E3E7F0")
@@ -354,7 +371,15 @@ class App:
         self.tree.bind("<App>", self._row_menu)
         self.tree.bind("<Return>", self._open_from_key)
         self.tree.bind("<KP_Enter>", self._open_from_key)
-        self.tree.bind("<<TreeviewSelect>>", self._show_detail)
+        self.tree.bind("<<TreeviewSelect>>", lambda e=None: (self._show_detail(), self._refresh_list_buttons()))
+        self.tree.bind("<Delete>", lambda e=None: self._remove_selected())
+        self.tree.bind("<Alt-Up>", lambda e=None: (self._move_selected(-1), "break")[1])
+        self.tree.bind("<Alt-Down>", lambda e=None: (self._move_selected(1), "break")[1])
+        # Prevlačenje reda mišem menja redosled konverzije
+        self.tree.bind("<ButtonPress-1>", self._drag_start, add="+")
+        self.tree.bind("<B1-Motion>", self._drag_motion, add="+")
+        self.tree.bind("<ButtonRelease-1>", self._drag_end, add="+")
+        self._drag_iid: str | None = None
         if TkinterDnD:
             self.tree.drop_target_register(DND_FILES)
             self.tree.dnd_bind("<<Drop>>", self._on_drop)
@@ -397,6 +422,17 @@ class App:
         self.btn_clear.pack(side="right", padx=(0, px(8)))
         self.btn_preview = FlatButton(bottom, t("Pregled"), self._preview_selected)
         self.btn_preview.pack(side="right", padx=(0, px(8)))
+        self.bottom_bar = bottom
+
+        # Posle serije: traka „Završeno — nova konverzija?“ (ne prekida rad kao modalni prozor)
+        self.newbar = tk.Frame(wrap, bg=C["accent_soft"], padx=px(12), pady=px(8))
+        self.newbar_text = tk.Label(self.newbar, text="", font=(ui.FONT, 10), bg=C["accent_soft"], fg=C["text"],
+                                    anchor="w", justify="left")
+        self.newbar_text.pack(side="left", fill="x", expand=True)
+        self.btn_new = FlatButton(self.newbar, t("Nova konverzija"), self._new_conversion, primary=True)
+        self.btn_new.pack(side="right")
+        self.btn_keep = FlatButton(self.newbar, t("Zadrži listu"), self._hide_newbar)
+        self.btn_keep.pack(side="right", padx=(0, px(8)))
         self._refresh_buttons()
 
     def _option_box(self, label: str) -> tk.Frame:
@@ -445,7 +481,9 @@ class App:
                 "pick": t("Posle klika na „Konvertuj“ dobijaš spisak pronađenih tabela i biraš koje idu u Excel."),
             }[self.excel_mode]
         elif target == cv.IMAGES:
-            text = t("Svaka strana PDF-a postaje posebna slika (ime_str-001.png …) u izabranoj rezoluciji.")
+            text = t("Svaka strana postaje posebna slika (ime_str-001.png …) u izabranoj rezoluciji.")
+        elif target == cv.PDF:
+            text = t("Word, PowerPoint, Excel i slike postaju PDF (kvalitet i PDF/A su u Podešavanjima → PDF).")
         else:
             text = {
                 cv.WORD_AUTO: t("Slajdovi (PowerPoint, Keynote) dobijaju verni izgled, a ostali dokumenti tok teksta "
@@ -458,8 +496,8 @@ class App:
         if self.pages_error:  # duga poruka ne staje pored polja „Strane“, pa ide ovde (crveno)
             self.hint.configure(text=t("Strane: {err}", err=self.pages_error), fg=C["err"])
         else:
-            self.hint.configure(text=text + "   " + t("Word, PowerPoint, Excel i slike uvek idu u PDF."),
-                                fg=C["muted"])
+            extra = "" if target == cv.PDF else "   " + t("Word, PowerPoint, Excel i slike se pretvaraju preko PDF-a.")
+            self.hint.configure(text=text + extra, fg=C["muted"])
         boxes = {cv.WORD: self.word_box, cv.PPT: self.ppt_box, cv.EXCEL: self.excel_box, cv.IMAGES: self.img_box}
         for key, box in boxes.items():
             if key == target:
@@ -523,6 +561,8 @@ class App:
         """opts: cilj iz komandne linije (--u) po fajlu; pages: strane za nove stavke (inače polje „Strane“)."""
         if pages is None:
             pages = self.pages_field.get() if self.pages_field.ok else ""
+        self._hide_newbar()
+        was_empty = not any(not i.watch_target for i in self.items)
         known: dict[Path, list[Item]] = {}
         for it in self.items:
             if not it.watch_target:
@@ -534,7 +574,12 @@ class App:
             for f in candidates:
                 if f.name.startswith("~$"):
                     continue  # Office-ovi privremeni fajlovi
-                target = opts.target_for(f, self.pdf_target) if opts else cv.target_for(f, self.pdf_target)
+                if opts:
+                    target = opts.target_for(f, self.pdf_target)
+                elif cv.kind_of(f) is None:
+                    target = None
+                else:   # svi fajlovi u izabrani format; fajl koji je već u tom formatu čeka promenu izbora
+                    target = cv.target_for_choice(f, self.pdf_target) or self.pdf_target
                 if target is None:
                     skipped += not p.is_dir()
                     continue
@@ -542,6 +587,8 @@ class App:
                 if f in known and not self._requested_again(known[f], target, opts):
                     continue
                 it = Item(path=f, target=target, pages="" if cv.kind_of(f) == cv.IMAGE else self._normalized(pages))
+                if not opts and cv.target_for_choice(f, self.pdf_target) is None:
+                    it.status, it.same_format = "skipped", True
                 if target in cli.IMAGE_TARGETS:  # „u slike (PNG)“ iz menija → cilj „Slike“ u tom formatu
                     it.image_fmt, it.target = target, cv.IMAGES
                 if cv.kind_of(f) == cv.PDF:
@@ -552,6 +599,9 @@ class App:
                 it.iid = self.tree.insert("", "end", values=self._row(it))
                 self.items.append(it)
                 known.setdefault(f, []).append(it)
+        if was_empty and self.items and not opts and all(i.same_format for i in self.items):
+            # npr. samo Word fajlovi dok je izabran Word: najverovatnije se želi PDF
+            self.segment.select(cv.PDF)
         if skipped:
             self.status.configure(text=tn(skipped, "Preskočen je {n} nepodržan fajl.", "Preskočena su {n} nepodržana fajla.",
                                          "Preskočeno je {n} nepodržanih fajlova."))
@@ -592,6 +642,9 @@ class App:
             "cancelled": t("Otkazano"),
             "skipped": t("Preskočeno — {name} već postoji", name=it.message) if it.message else t("Preskočeno"),
         }[it.status]
+        if it.same_format:
+            status = t("Već je {fmt} — izaberi drugi format", fmt=label(it.target))
+            conv = f"{label(cv.kind_of(it.path))}  →  —"
         pages = "—" if cv.kind_of(it.path) == cv.IMAGE else (it.pages or t("sve"))
         return (it.path.name, conv, pages, status, self._quality_label(it))
 
@@ -629,10 +682,15 @@ class App:
         self.pdf_target = key
         self._update_hint()
         for it in self.items:
-            if cv.kind_of(it.path) == cv.PDF and not it.watch_target and it.status in RETRY + ("done",):
-                if it.target != key or it.image_fmt:
-                    it.target, it.image_fmt = key, None
-                    self._reset(it)
+            if it.watch_target or it.status not in RETRY + ("done",):
+                continue
+            same = cv.target_for_choice(it.path, key) is None
+            if it.target != key or it.image_fmt or same != it.same_format:
+                it.target, it.image_fmt, it.same_format = key, None, same
+                self._reset(it)
+                if same:
+                    it.status = "skipped"
+                    self._update_row(it)
         self._save()
         self._refresh_buttons()
 
@@ -723,6 +781,51 @@ class App:
 
     # ------------------------------------------------------------------ lista
 
+    def _refresh_list_buttons(self):
+        sel = bool(self.tree.selection()) and not self._busy()
+        for b in (self.btn_remove, self.btn_up, self.btn_down):
+            b.set_enabled(sel)
+
+    def _sync_order(self):
+        """self.items prati redosled redova u listi (redosled konverzije i spajanja slika)."""
+        by_iid = {it.iid: it for it in self.items}
+        self.items[:] = [by_iid[i] for i in self.tree.get_children() if i in by_iid]
+
+    def _move_selected(self, delta: int):
+        """Izabrani redovi idu jedno mesto gore (-1) ili dole (+1)."""
+        if self._busy():
+            return
+        rows = list(self.tree.get_children())
+        sel = [i for i in rows if i in set(self.tree.selection())]
+        if not sel:
+            return
+        order = sel if delta < 0 else list(reversed(sel))
+        for iid in order:
+            idx = self.tree.index(iid)
+            new = idx + delta
+            if 0 <= new < len(rows) and self.tree.get_children()[new] not in sel:
+                self.tree.move(iid, "", new)
+        self.tree.see(sel[0])
+        self._sync_order()
+
+    def _drag_start(self, event):
+        row = self.tree.identify_row(event.y)
+        self._drag_iid = row if row and not self._busy() and self.tree.identify_region(event.x, event.y) == "cell" \
+            else None
+
+    def _drag_motion(self, event):
+        if not self._drag_iid:
+            return
+        target = self.tree.identify_row(event.y)
+        if target and target != self._drag_iid:
+            self.tree.move(self._drag_iid, "", self.tree.index(target))
+            self.tree.selection_set(self._drag_iid)
+
+    def _drag_end(self, _event=None):
+        if self._drag_iid:
+            self._drag_iid = None
+            self._sync_order()
+
     def _remove_selected(self):
         if self._busy():
             return
@@ -739,6 +842,7 @@ class App:
     def _clear(self):
         if self._busy():
             return
+        self._hide_newbar()
         self._forget_watched(self.items)
         self.tree.delete(*self.tree.get_children())
         self.items.clear()
@@ -852,10 +956,14 @@ class App:
 
     def _refresh_buttons(self):
         busy = self._busy()
-        pending = [i for i in self.items if i.status in RETRY]
+        pending = [i for i in self.items if i.status in RETRY and not i.same_format]
         self.btn_go.set_text(t("Otkaži") if busy else t("Konvertuj"))
         self.btn_go.set_enabled(busy or bool(pending))
         self.btn_clear.set_enabled(not busy and bool(self.items))
+        n = sum(1 for i in self.items if not i.watch_target)
+        self.target_label.configure(text=t("Konvertuj fajlove u:") if n > 1 else t("Konvertuj fajl u:"))
+        self.list_count.configure(text=tn(n, "{n} fajl", "{n} fajla", "{n} fajlova") if n else "")
+        self._refresh_list_buttons()
         self.btn_folder.set_enabled(bool(self.items))
         self.btn_preview.set_enabled(self._selected_item() is not None)
         self.pages_field.set_enabled(not busy)
@@ -1089,11 +1197,12 @@ class App:
             self.cancel_event.set()   # batch_runner gasi Office i pomoćne procese
             self.status.configure(text=t("Otkazujem…"))
             return
-        self._start([i for i in self.items if i.status in RETRY], settings)
+        self._start([i for i in self.items if i.status in RETRY and not i.same_format], settings)
 
     def _start(self, todo: list[Item], settings: dict | None = None):
         if not todo:
             return
+        self._hide_newbar()
         out_dir = None
         if self.out_mode.get() == "custom" and any(i.watch_target is None for i in todo):
             out_dir = Path(self.out_dir)
@@ -1397,6 +1506,28 @@ class App:
                 self.root.after(200, self._autostart)
         if any(i.watch_target and i.status == "waiting" for i in self.items):
             self.root.after(500, self._start_watched)   # stigli iz praćenja dok je serija trajala
+        elif not self.cancel and not self.self_test and not self.background and not self.autostart_pending:
+            self.root.after(400, lambda: self._ask_new_conversion(done, len(errors)))
+
+    def _ask_new_conversion(self, done: int, errors: int):
+        """Kraj serije: da li je korisnik završio? „Nova konverzija“ čisti celu listu."""
+        if self._busy() or not self.items:
+            return
+        if errors:
+            text = t("Konverzija je završena: {done} uspešno, {errors} sa greškom.", done=done, errors=errors)
+        else:
+            text = t("Konverzija je završena: {done} uspešno.", done=done)
+        self.newbar_text.configure(text=text + "  " + t("Da li si završio i želiš novu konverziju? Lista će biti očišćena."))
+        if not self.newbar.winfo_manager():
+            self.newbar.pack(side="bottom", fill="x", pady=(px(10), 0), after=self.bottom_bar)
+
+    def _hide_newbar(self):
+        if self.newbar.winfo_manager():
+            self.newbar.pack_forget()
+
+    def _new_conversion(self):
+        self._hide_newbar()
+        self._clear()
 
     # ------------------------------------------------------------------ ažuriranje i zatvaranje
 
