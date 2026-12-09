@@ -56,7 +56,7 @@ def test_cli():
     assert cli.parse(["--odjavi-meni"]).unregister_menu
     assert cli.parse([]) == cli.Options()
 
-    for bad in (["--u", "gif", "a.pdf"], ["--nepoznato"], ["--u"], ["--samotest", "l.txt", "pdf"],
+    for bad in (["--u", "gif", "a.pdf"], ["--nepoznato"], ["--u"], ["--samotest", "l.txt", "gif"],
                 ["--registruj-meni", "--odjavi-meni"], ["--help"]):
         try:
             cli.parse(bad)

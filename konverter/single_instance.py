@@ -105,7 +105,16 @@ class SingleInstance:
         self.port_file.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.port_file.with_name(f"{self.port_file.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
-        os.replace(tmp, self.port_file)
+        # Ostali procesi baš tada mogu čitati stari fajl; Windows onda odbija zamenu (PermissionError).
+        # Bez ponavljanja port ne bi bio upisan i svaki proces bi posle 10 s otvorio svoj prozor.
+        for attempt in range(100):
+            try:
+                os.replace(tmp, self.port_file)
+                break
+            except PermissionError:
+                if attempt == 99:
+                    raise
+                time.sleep(0.02)
 
     def _send(self, msg: dict, wait: float) -> bool:
         try:
