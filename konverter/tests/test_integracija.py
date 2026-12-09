@@ -139,6 +139,7 @@ def main():
         app.segment.select("pdf")
         assert [i.same_format for i in app.items] == [True, True, True, False, False], [i.same_format for i in app.items]
         assert [i.target for i in app.items] == ["pdf"] * 5
+        assert app.order_hint.winfo_manager(), "uz više fajlova treba napomena da se redosled menja"
         # redosled: druga slika ide ispred prve (spajanje prati redosled liste)
         app.tree.selection_set(item(app, "s2.png").iid)
         app._move_selected(-1)

@@ -316,6 +316,10 @@ class App:
         self.btn_down.pack(side="right", padx=(0, px(8)))
         self.btn_up = FlatButton(listbar, t("↑ Gore"), lambda: self._move_selected(-1))
         self.btn_up.pack(side="right", padx=(0, px(8)))
+        # Napomena da se redosled može menjati (pakuje se poslednja, pa se na uskom prozoru prelama)
+        self.order_hint = tk.Label(listbar, text=t("Redosled menjaš prevlačenjem reda mišem ili sa Alt+↑/↓"), font=(ui.FONT, 9), bg=C["bg"],
+                                   fg=C["muted"], justify="left", anchor="w")
+        self.order_hint.bind("<Configure>", lambda e: self.order_hint.configure(wraplength=max(px(80), e.width)))
 
         # Lista fajlova
         card = tk.Frame(wrap, bg=C["card"], highlightthickness=1, highlightbackground=C["border"])
@@ -967,6 +971,10 @@ class App:
         n = sum(1 for i in self.items if not i.watch_target)
         self.target_label.configure(text=t("Konvertuj fajlove u:") if n > 1 else t("Konvertuj fajl u:"))
         self.list_count.configure(text=tn(n, "{n} fajl", "{n} fajla", "{n} fajlova") if n else "")
+        if n > 1 and not self.order_hint.winfo_manager():
+            self.order_hint.pack(side="left", fill="x", expand=True, padx=(px(12), px(12)))
+        elif n <= 1 and self.order_hint.winfo_manager():
+            self.order_hint.pack_forget()
         self._refresh_list_buttons()
         self.btn_folder.set_enabled(bool(self.items))
         self.btn_preview.set_enabled(self._selected_item() is not None)

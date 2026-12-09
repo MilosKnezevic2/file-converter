@@ -1010,4 +1010,5 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "Aplikacija će se sama ponovo otvoriti za nekoliko sekundi.": "The app will reopen by itself in a few seconds.",
     "„Kao sistem“ bira jezik Windowsa (srpski, španski ili nemački), inače engleski.":
         "“Same as system” uses the Windows language (Serbian, Spanish or German), otherwise English.",
+    'Redosled menjaš prevlačenjem reda mišem ili sa Alt+↑/↓': 'Drag a row with the mouse or press Alt+↑/↓ to change the order',
 }
