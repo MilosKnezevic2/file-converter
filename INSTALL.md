@@ -62,10 +62,10 @@ Explorer right-click menu (on Windows 11 under *Show more options*).
 
 ## 5. First start
 
-- **Sign in once with your e-mail address** (an internet connection is needed for this step). The
+- **Sign in once with your name and e-mail address** (an internet connection is needed for this step). The
   address is kept in the author's user list only to know who uses the app — see the
   [privacy notice](PRIVACY.md). You can delete it any time in **Settings → Account → Delete my data**.
-- The interface is in **English**. To switch to Serbian: **Settings → Language**.
+- The interface is in **English**. Serbian, Spanish and German are in **Settings → Language**.
 - Drag files into the window (or use the right-click menu in Explorer), pick the target format and
   click **Convert**.
 - Scanned PDFs are recognized automatically (OCR). The first scanned page takes a little longer
@@ -110,10 +110,10 @@ See [README.md](README.md#running-from-source).
 4. **Instalacija:** dvoklik na instaler. Ako se pojavi *„Windows je zaštitio vaš računar“*
    (SmartScreen), klikni **Više informacija → Ipak pokreni** — instaler nije potpisan sertifikatom.
    Aplikacija se instalira za trenutnog korisnika u `%LOCALAPPDATA%\Programs\File Converter`.
-5. **Prijava:** pri prvom pokretanju upiši svoj e-mail (potreban je internet). Čuva se samo u
+5. **Prijava:** pri prvom pokretanju upiši svoje ime i e-mail (potreban je internet). Čuva se samo u
    autorovoj listi korisnika ([obaveštenje o privatnosti](PRIVACY.md)); briše se u
    **Settings → Account → Delete my data**.
-6. **Jezik:** interfejs je na engleskom; srpski se bira u **Settings → Language → Srpski**.
+6. **Jezik:** interfejs je na engleskom; srpski, španski i nemački se biraju u **Settings → Language**.
 7. **Nadogradnja:** pokreni noviji instaler; podešavanja i istorija ostaju. Stara verzija pod imenom
    „Konverter fajlova“ se sama nadograđuje (prečice dobijaju novo ime).
 8. **Deinstalacija:** Podešavanja → Aplikacije → Instalirane aplikacije → File Converter →

@@ -17,20 +17,20 @@ anywhere.
 - PDF tools (merge, split, compress, rotate, reorder pages), watermark, page numbers, password
   protection; page ranges; password-protected PDF and Office files
 - Before/after preview, conversion history, watched folders, Explorer right-click menu, dark mode,
-  English and Serbian interface, automatic updates, error log
+  interface in English (default), Serbian, Spanish and German, automatic updates, error log
 
 Office conversions use the installed Microsoft Word, Excel and PowerPoint (hidden instances through
 COM); everything else runs in Python (PyMuPDF, pypdfium2, python-pptx, openpyxl, Pillow,
 onnxruntime).
 
-The official installer asks for an e-mail address once (the author's user list — see the
+The official installer asks for a name and e-mail address once (the author's user list — see the
 [privacy notice](PRIVACY.md)); running from source does not.
 
 **Download and install:** see [INSTALL.md](INSTALL.md) or the
 [latest release](https://github.com/MilosKnezevic2/file-converter/releases/latest).
 
 > The source code (identifiers, comments, tests) is written in Serbian; the user interface is
-> English by default, with Serbian available in Settings → Language.
+> English by default, with Serbian, Spanish and German available in Settings → Language.
 
 ## How scanned pages are handled
 

@@ -77,9 +77,65 @@ def launch(exe: Path):
     subprocess.Popen([str(exe)], cwd=str(exe.parent), close_fds=True, creationflags=0x00000008)  # DETACHED
 
 
+def _install_with_notice(a):
+    """Nadogradnja iz aplikacije (--tiho --pokreni): mali prozor „Updating…“ dok traje, da korisnik
+    ne pokrene aplikaciju usred zamene fajlova (tada je instaler zatvori). Bez Tk-a: bez prozora."""
+    import os
+    import threading
+
+    if os.environ.get("KF_SETUP_BEZ_PROZORA") == "1":
+        return ins.install(payload_path(a), options_from(a))
+    try:
+        import tkinter as tk
+        from tkinter import ttk
+
+        root = tk.Tk()
+    except Exception:
+        return ins.install(payload_path(a), options_from(a))
+    result: dict = {}
+
+    def work():
+        try:
+            result["info"] = ins.install(payload_path(a), options_from(a))
+        except Exception as e:  # prijavljuje se posle zatvaranja prozora
+            result["error"] = e
+
+    root.title(t("Ažuriranje — {name}", name=ins.version.APP_NAME))
+    root.resizable(False, False)
+    root.attributes("-topmost", True)
+    root.protocol("WM_DELETE_WINDOW", lambda: None)          # ne zatvara se dok traje instalacija
+    frame = tk.Frame(root, padx=24, pady=18, bg="#FFFFFF")
+    frame.pack(fill="both", expand=True)
+    tk.Label(frame, text=t("Ažuriram {name}…", name=ins.version.APP_NAME), font=("Segoe UI", 12, "bold"),
+             bg="#FFFFFF", anchor="w").pack(fill="x")
+    tk.Label(frame, text=t("Aplikacija će se sama ponovo otvoriti za nekoliko sekundi."), font=("Segoe UI", 10),
+             bg="#FFFFFF", fg="#5B6472", anchor="w").pack(fill="x", pady=(4, 12))
+    bar = ttk.Progressbar(frame, mode="indeterminate", length=360)
+    bar.pack(fill="x")
+    bar.start(12)
+    root.update_idletasks()
+    w, h = root.winfo_reqwidth(), root.winfo_reqheight()
+    root.geometry(f"+{(root.winfo_screenwidth() - w) // 2}+{(root.winfo_screenheight() - h) // 3}")
+    th = threading.Thread(target=work, daemon=True)
+    th.start()
+
+    def check():
+        if th.is_alive():
+            root.after(150, check)
+        else:
+            root.destroy()
+
+    root.after(150, check)
+    root.mainloop()
+    th.join()
+    if "error" in result:
+        raise result["error"]
+    return result["info"]
+
+
 def silent(a) -> int:
     try:
-        info = ins.install(payload_path(a), options_from(a))
+        info = _install_with_notice(a) if a.pokreni else ins.install(payload_path(a), options_from(a))
     except Exception as e:
         write_log(a.dnevnik, f"GREŠKA {e}")  # i18n: ne (dnevnik)
         if a.pokreni:  # ažuriranje: aplikacija je zatvorena, a stara verzija je ostala cela

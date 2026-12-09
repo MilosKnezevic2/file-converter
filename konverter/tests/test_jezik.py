@@ -266,22 +266,31 @@ def test_t_and_tn():
 
 def test_language_choice():
     sr_ids = (0x081A, 0x241A, 0x0C1A, 0x281A, 0x041A, 0x101A, 0x141A, 0x201A, 0x2C1A, 0x301A)  # sr, hr, bs, sr-ME
-    en_ids = (0x0409, 0x0809, 0x0407, 0x040C, 0x0424, 0x042F, 0x0419, 0x0000)
+    en_ids = (0x0409, 0x0809, 0x040C, 0x0424, 0x042F, 0x0419, 0x0000)
     assert all(i18n.language_for_langid(x) == "sr" for x in sr_ids)
     assert all(i18n.language_for_langid(x) == "en" for x in en_ids)
+    assert all(i18n.language_for_langid(x) == "es" for x in (0x0C0A, 0x080A, 0x040A))   # es-ES, es-MX
+    assert all(i18n.language_for_langid(x) == "de" for x in (0x0407, 0x0C07, 0x0807))   # de-DE, de-AT, de-CH
     system = i18n.system_language()
-    assert system in ("sr", "en")
+    assert system in ("sr", "en", "es", "de")
+    assert [c for c, _ in i18n.choice_labels()] == ["en", "sr", "es", "de", "sistem"]
 
     old_env = os.environ.pop(i18n.ENV_KEY, None)
     try:
-        assert i18n.init({"jezik": "en"}) == "en" and i18n.language() == "en"
-        assert i18n.init({"jezik": "sr"}) == "sr"
+        assert i18n.LOCKED is None
+        assert i18n.init({}) == "en"                                   # podrazumevano: engleski
+        for code in ("en", "sr", "es", "de"):
+            assert i18n.init({"jezik": code}) == code and i18n.language() == code
         assert i18n.init({"jezik": "sistem"}) == system
-        assert i18n.init({"jezik": "de"}) == "en" and i18n.choice_from({"jezik": "de"}) == "en"
-        assert i18n.init({}) == "en"                     # podrazumevano: engleski
+        assert i18n.init({"jezik": "fr"}) == "en" and i18n.choice_from({"jezik": "fr"}) == "en"
         os.environ[i18n.ENV_KEY] = "en"
-        assert i18n.init({"jezik": "sr"}) == "en"
+        assert i18n.init({"jezik": "sr"}) == "en"                     # testovi biraju jezik okruženjem
+        os.environ.pop(i18n.ENV_KEY)
+        locked, i18n.LOCKED = i18n.LOCKED, "en"                     # zaključan jezik (ako se ikad uključi)
+        assert i18n.init({"jezik": "de"}) == "en"
+        i18n.LOCKED = locked
     finally:
+        i18n.LOCKED = None
         os.environ.pop(i18n.ENV_KEY, None)
         if old_env is not None:
             os.environ[i18n.ENV_KEY] = old_env
@@ -290,9 +299,13 @@ def test_language_choice():
     i18n.set_language("sr")
 
     i18n.set_language("en")
-    assert i18n.choice_labels() == [("sistem", "Same as system"), ("sr", "Srpski"), ("en", "English")]
+    assert i18n.choice_labels() == [("en", "English"), ("sr", "Srpski"), ("es", "Español"), ("de", "Deutsch"),
+                                    ("sistem", "Same as system")]
     i18n.set_language("sr")
-    assert i18n.choice_labels()[0] == ("sistem", "Kao sistem")
+    assert i18n.choice_labels()[-1] == ("sistem", "Kao sistem")
+    i18n.set_language("de")
+    assert i18n.choice_labels()[-1][1] != "Kao sistem"                  # nemački prevod postoji
+    i18n.set_language("sr")
 
     # Čuvanje izbora ne briše ostala podešavanja (privremeni fajl umesto pravog)
     orig = ui_common.SETTINGS_FILE
@@ -505,8 +518,8 @@ def test_integration_copy():
     assert (sr["go"], sr["status"], sr["heading"]) == ("Konvertuj", "Spremno.", "FAJL"), sr
     assert en["empty"].startswith("No files yet") and en["hint"].endswith("are converted through PDF."), en
     assert en["hint"].startswith("Each table goes to its own sheet"), en["hint"]          # pdf_target = xlsx
-    assert en["lang"] == ["Same as system", "Srpski", "English"] and en["lang_value"] == "en", en
-    assert sr["lang"] == ["Kao sistem", "Srpski", "English"] and sr["lang_value"] == "sr", sr
+    assert en["lang"] == ["English", "Srpski", "Español", "Deutsch", "Same as system"] and en["lang_value"] == "en", en
+    assert sr["lang"] == ["English", "Srpski", "Español", "Deutsch", "Kao sistem"] and sr["lang_value"] == "sr", sr
     assert en["skipped"] == "Skipped 1 unsupported file." and sr["skipped"] == "Preskočen je 1 nepodržan fajl."
     # poslednja kolona je KVALITET (prazna dok konverzija nije gotova)
     assert en["row"][1:4] == ["PDF  →  Excel", "all", "Waiting"] and sr["row"][3] == "Čeka", (en["row"], sr["row"])

@@ -38,22 +38,15 @@ class SignInDialog(tk.Toplevel):
         text.pack(side="left", fill="x", expand=True)
         tk.Label(text, text=t("Dobro došao u File Converter"), font=(ui.FONT_TITLE, 14), bg=C["bg"],
                  fg=C["text"], anchor="w").pack(fill="x")
-        tk.Label(text, text=t("Za korišćenje aplikacije upiši svoju e-mail adresu. Čuva se samo da bi autor "
-                              "znao ko koristi aplikaciju; ne deli se i ne koristi za reklame."),
+        tk.Label(text, text=t("Za korišćenje aplikacije upiši svoje ime i e-mail adresu. Čuvaju se samo da bi "
+                              "autor znao ko koristi aplikaciju; ne dele se i ne koriste za reklame."),
                  font=(ui.FONT, 10), bg=C["bg"], fg=C["muted"], anchor="w", justify="left",
                  wraplength=px(380)).pack(fill="x", pady=(px(4), 0))
 
-        tk.Label(wrap, text=t("E-mail adresa"), font=(ui.FONT, 10, "bold"), bg=C["bg"], fg=C["text"],
-                 anchor="w").pack(fill="x", pady=(px(16), 0))
-        box = tk.Frame(wrap, bg=C["card"], highlightthickness=1, highlightbackground=C["border"],
-                       highlightcolor=C["accent"])
-        box.pack(fill="x", pady=(px(4), 0))
+        self.name_var = tk.StringVar(value=account.name())
+        self.name_entry = self._field(wrap, t("Ime i prezime"), self.name_var)
         self.var = tk.StringVar(value=account.email())
-        self.entry = tk.Entry(box, textvariable=self.var, font=(ui.FONT, 11), relief="flat", bg=C["card"],
-                              fg=C["text"], insertbackground=C["text"], width=36)
-        self.entry.pack(fill="x", padx=px(10), pady=px(7))
-        self.entry.bind("<FocusIn>", lambda e=None: box.configure(highlightbackground=C["accent"]))
-        self.entry.bind("<FocusOut>", lambda e=None: box.configure(highlightbackground=C["border"]))
+        self.entry = self._field(wrap, t("E-mail adresa"), self.var)
 
         self.agree = tk.BooleanVar(value=False)
         row = tk.Frame(wrap, bg=C["bg"])
@@ -82,6 +75,20 @@ class SignInDialog(tk.Toplevel):
         self.bind("<Escape>", lambda e=None: self._quit())
         self._place()
 
+    @staticmethod
+    def _field(wrap, label: str, var) -> tk.Entry:
+        tk.Label(wrap, text=label, font=(ui.FONT, 10, "bold"), bg=C["bg"], fg=C["text"],
+                 anchor="w").pack(fill="x", pady=(px(14), 0))
+        box = tk.Frame(wrap, bg=C["card"], highlightthickness=1, highlightbackground=C["border"],
+                       highlightcolor=C["accent"])
+        box.pack(fill="x", pady=(px(4), 0))
+        entry = tk.Entry(box, textvariable=var, font=(ui.FONT, 11), relief="flat", bg=C["card"],
+                         fg=C["text"], insertbackground=C["text"], width=36)
+        entry.pack(fill="x", padx=px(10), pady=px(7))
+        entry.bind("<FocusIn>", lambda e=None: box.configure(highlightbackground=C["accent"]))
+        entry.bind("<FocusOut>", lambda e=None: box.configure(highlightbackground=C["border"]))
+        return entry
+
     def _place(self):
         self.update_idletasks()
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
@@ -95,7 +102,10 @@ class SignInDialog(tk.Toplevel):
     def _ok(self):
         if self.busy:
             return
-        address = self.var.get()
+        full_name, address = self.name_var.get(), self.var.get()
+        if not account.valid_name(full_name):
+            self._fail(t("Upiši svoje ime i prezime."), self.name_entry)
+            return
         if not account.valid_email(address):
             self._fail(t("Upiši ispravnu e-mail adresu (npr. ime@primer.com)."))
             return
@@ -109,7 +119,7 @@ class SignInDialog(tk.Toplevel):
 
         def work():
             try:
-                account.register(address)
+                account.register(full_name, address)
             except account.AccountError as e:
                 result["error"] = str(e)
             except Exception as e:  # neočekivano: poruka, a ne pad aplikacije
@@ -132,9 +142,9 @@ class SignInDialog(tk.Toplevel):
 
         check()
 
-    def _fail(self, message: str):
+    def _fail(self, message: str, field=None):
         self.error.configure(text=message, fg=C["err"])
-        self.entry.focus_set()
+        (field or self.entry).focus_set()
 
     def _quit(self):
         if not self.busy:
@@ -148,7 +158,7 @@ class SignInDialog(tk.Toplevel):
         except tk.TclError:
             pass
         self.focus_force()
-        self.entry.focus_set()
+        (self.entry if self.name_var.get() else self.name_entry).focus_set()
         self.wait_window()
         return self.ok
 
@@ -164,13 +174,16 @@ class AccountSection(tk.Frame):
     def __init__(self, master, settings: dict, quit_app=None):
         super().__init__(master, bg=C["card"])
         self.quit_app = quit_app
-        address = account.email(settings) or t("(nije prijavljen)")
-        tk.Label(self, text=t("Prijavljen e-mail"), font=(ui.FONT, 10, "bold"), bg=C["card"], fg=C["text"],
+        who = account.name(settings)
+        address = (f"{who} <{account.email(settings)}>" if who else account.email(settings)) \
+            if account.email(settings) else t("(nije prijavljen)")
+        tk.Label(self, text=t("Prijavljen"), font=(ui.FONT, 10, "bold"), bg=C["card"], fg=C["text"],
                  anchor="w").pack(fill="x")
         tk.Label(self, text=address, font=(ui.FONT, 10), bg=C["card"], fg=C["text"], anchor="w").pack(
             fill="x", pady=(px(2), 0))
-        tk.Label(self, text=t("E-mail, nasumični broj instalacije, verzija aplikacije, vrsta procesora i jezik "
-                              "čuvaju se u autorovoj tabeli korisnika, uz datum prijave i poslednjeg korišćenja."),
+        tk.Label(self, text=t("Ime, e-mail, nasumični broj instalacije, verzija aplikacije, vrsta procesora i "
+                              "jezik čuvaju se u autorovoj tabeli korisnika, uz datum prijave i poslednjeg "
+                              "korišćenja."),
                  font=(ui.FONT, 9), bg=C["card"], fg=C["muted"], anchor="w", justify="left",
                  wraplength=px(400)).pack(fill="x", pady=(px(8), 0))
         link = tk.Label(self, text=t("Obaveštenje o privatnosti"), font=(ui.FONT, 9, "underline"), bg=C["card"],
@@ -181,7 +194,7 @@ class AccountSection(tk.Frame):
         row.pack(fill="x", pady=(px(14), 0))
         self.btn = FlatButton(row, t("Obriši moje podatke"), self._delete)
         self.btn.pack(side="left")
-        if not account.signed_in(settings):
+        if not account.email(settings):
             self.btn.set_enabled(False)
         self.status = tk.Label(self, text="", font=(ui.FONT, 9), bg=C["card"], fg=C["muted"], anchor="w",
                                justify="left", wraplength=px(400))
@@ -192,8 +205,8 @@ class AccountSection(tk.Frame):
 
         if not messagebox.askyesno(
                 t("Obriši moje podatke"),
-                t("Tvoj e-mail i podaci ove instalacije biće obrisani iz tabele korisnika. Aplikacija se zatim "
-                  "zatvara; sledeći put ćeš morati ponovo da se prijaviš. Nastavi?"), parent=self):
+                t("Tvoje ime, e-mail i podaci ove instalacije biće obrisani iz tabele korisnika. Aplikacija se "
+                  "zatim zatvara; sledeći put ćeš morati ponovo da se prijaviš. Nastavi?"), parent=self):
             return
         self.btn.set_enabled(False)
         self.status.configure(text=t("Brišem…"), fg=C["muted"])

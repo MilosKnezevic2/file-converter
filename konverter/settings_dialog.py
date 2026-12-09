@@ -308,10 +308,10 @@ class SettingsDialog(tk.Toplevel):
         try:
             self.wait_visibility()
             self.grab_set()
+            self.focus_force()
+            self.wait_window()
         except tk.TclError:
-            pass
-        self.focus_force()
-        self.wait_window()
+            pass   # aplikacija je zatvorena dok je prozor bio otvoren (npr. nadogradnja iz „Ažuriranja“)
         return self.saved
 
 

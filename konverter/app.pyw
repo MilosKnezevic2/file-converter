@@ -195,7 +195,7 @@ class App:
         root.configure(bg=C["bg"])
         w, h = min(px(900), int(root.winfo_screenwidth() * 0.9)), min(px(760), int(root.winfo_screenheight() * 0.88))
         root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{max(0, (root.winfo_screenheight() - h) // 2 - px(20))}")
-        root.minsize(px(720), px(620))
+        root.minsize(px(780), px(620))   # najduži red (španski: „Convertir los archivos a:“ + 5 formata)
         self._build()
         self.shortcuts = self.shortcut_actions()
         shortcuts.bind_shortcuts(root, self.shortcuts)

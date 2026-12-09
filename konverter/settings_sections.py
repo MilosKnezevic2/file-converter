@@ -164,12 +164,15 @@ class AppearanceSection(tk.Frame):
         self.theme.pack(anchor="w", pady=(px(6), 0))
         _note(self, t("„Kao sistem“ prati svetli ili tamni režim Windowsa.")).pack(fill="x", pady=(px(4), 0))
 
-        _label(self, t("Jezik"), bold=True).pack(fill="x", pady=(px(18), 0))
-        self.lang = Segmented(self, i18n.choice_labels(), i18n.choice_from(settings), lambda k: self._lang_note())
-        self.lang.pack(anchor="w", pady=(px(6), 0))
-        self.lang_note = _note(self)
-        self.lang_note.pack(fill="x", pady=(px(4), 0))
-        self._lang_note()
+        self.lang = None
+        if not i18n.LOCKED:                  # jezik je zaključan (engleski za sve): nema izbora
+            _label(self, t("Jezik"), bold=True).pack(fill="x", pady=(px(18), 0))
+            self.lang = Segmented(self, i18n.choice_labels(), i18n.choice_from(settings),
+                                  lambda k: self._lang_note())
+            self.lang.pack(anchor="w", pady=(px(6), 0))
+            self.lang_note = _note(self)
+            self.lang_note.pack(fill="x", pady=(px(4), 0))
+            self._lang_note()
         self.bind("<Destroy>", self._on_destroy, add="+")
 
     def _preview(self, mode):
@@ -179,7 +182,8 @@ class AppearanceSection(tk.Frame):
         change = i18n.resolve(self.lang.value) != i18n.language()
         self.lang_note.configure(text=t("Posle čuvanja prozor se ponovo otvara na izabranom jeziku, sa istom "
                                         "listom fajlova.") if change else
-                                 t("„Kao sistem“ bira srpski ako je Windows na srpskom, inače engleski."))
+                                 t("„Kao sistem“ bira jezik Windowsa (srpski, španski ili nemački), "
+                                   "inače engleski."))
 
     def _on_destroy(self, event):
         if event.widget is not self or self.saved or theme.current_mode() == self.orig_mode:
@@ -190,7 +194,8 @@ class AppearanceSection(tk.Frame):
     def collect(self, settings: dict):
         self.saved = True
         settings[theme.SETTINGS_KEY] = self.theme.value
-        settings[i18n.SETTING_KEY] = self.lang.value
+        if self.lang is not None:
+            settings[i18n.SETTING_KEY] = self.lang.value
 
 
 class LogSection(tk.Frame):

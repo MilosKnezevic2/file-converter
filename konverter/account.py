@@ -1,11 +1,11 @@
 """Prijava e-mailom: lista korisnika aplikacije u autorovoj Google tabeli (Apps Script web app).
 
     if account.required() and not account.signed_in():   # zvanična (zapakovana) aplikacija
-        account.register("ana@primer.rs")                 # AccountError sa porukom za korisnika
+        account.register("Ana Petrović", "ana@primer.rs")  # AccountError sa porukom za korisnika
     account.heartbeat_if_due()                            # jednom dnevno: „poslednji put korišćeno“
     account.delete_my_data()                              # briše red ove instalacije iz tabele
 
-Šalje se samo: e-mail, nasumični ID instalacije, verzija, arhitektura (arm64/x64) i jezik interfejsa
+Šalje se samo: ime, e-mail, nasumični ID instalacije, verzija, arhitektura (arm64/x64) i jezik interfejsa
 (vidi PRIVACY.md). Bez uspešne prijave zapakovana aplikacija ne radi; iz izvornog koda prijava nije
 potrebna (KONVERTER_PRIJAVA=1 je uključuje, KONVERTER_BEZ_PRIJAVE=1 isključuje — testovi).
 Skript na strani tabele: tools\\korisnici_apps_script.gs. Sve ide kroz urllib, samo https.
@@ -31,6 +31,7 @@ from version import APP_ID, __version__
 ENDPOINT = "https://script.google.com/macros/s/AKfycbw_nroeDEzDpsRv36o2UqlkOKI7SK1-Dt2GPO-MWdoiS21Cam9tKPygk6VEhZwcn6WK/exec"
 PRIVACY_URL = "https://github.com/MilosKnezevic2/file-converter/blob/main/PRIVACY.md"
 KEY_EMAIL = "korisnik_email"
+KEY_NAME = "korisnik_ime"
 KEY_ID = "korisnik_id"
 KEY_SINCE = "korisnik_prijava"
 KEY_SEEN = "korisnik_javljanje"
@@ -75,8 +76,22 @@ def _store(**values) -> None:
 
 
 def signed_in(settings: dict | None = None) -> bool:
+    """Prijavljen = ime, e-mail i ID instalacije (prijava bez imena, iz 1.6.0, traži se ponovo)."""
     s = settings if settings is not None else _settings()
-    return bool(s.get(KEY_EMAIL)) and bool(s.get(KEY_ID))
+    return bool(s.get(KEY_EMAIL)) and bool(s.get(KEY_ID)) and bool(s.get(KEY_NAME))
+
+
+def name(settings: dict | None = None) -> str:
+    return str((settings if settings is not None else _settings()).get(KEY_NAME) or "")
+
+
+def normalize_name(value: str) -> str:
+    return " ".join((value or "").split())[:100]
+
+
+def valid_name(value: str) -> bool:
+    n = normalize_name(value)
+    return len(n) >= 2 and any(ch.isalpha() for ch in n) and not any(ord(ch) < 32 for ch in n)
 
 
 def email(settings: dict | None = None) -> str:
@@ -139,20 +154,23 @@ def _post(payload: dict, timeout: float = TIMEOUT) -> dict:
     return data
 
 
-def _payload(action: str, address: str, install_id: str) -> dict:
-    return {"action": action, "email": address, "install_id": install_id, "app": APP_ID,
+def _payload(action: str, address: str, install_id: str, full_name: str = "") -> dict:
+    return {"action": action, "name": full_name, "email": address, "install_id": install_id, "app": APP_ID,
             "version": __version__, "arch": _arch(), "lang": _language()}
 
 
-def register(address: str, timeout: float = TIMEOUT) -> None:
-    """Prijava: upiše e-mail u tabelu i zapamti ga u podešavanjima (tek posle uspeha)."""
+def register(full_name: str, address: str, timeout: float = TIMEOUT) -> None:
+    """Prijava: upiše ime i e-mail u tabelu i zapamti ih u podešavanjima (tek posle uspeha)."""
+    n = normalize_name(full_name)
+    if not valid_name(n):
+        raise AccountError(t("Upiši svoje ime i prezime."))
     a = normalize(address)
     if not valid_email(a):
         raise AccountError(t("E-mail adresa nije ispravna."))
     install_id = str(_settings().get(KEY_ID) or uuid.uuid4())
-    _post(_payload("register", a, install_id), timeout)
+    _post(_payload("register", a, install_id, n), timeout)
     now = time.time()
-    _store(**{KEY_EMAIL: a, KEY_ID: install_id, KEY_SINCE: now, KEY_SEEN: now})
+    _store(**{KEY_NAME: n, KEY_EMAIL: a, KEY_ID: install_id, KEY_SINCE: now, KEY_SEEN: now})
 
 
 def heartbeat_if_due(now: float | None = None) -> bool:
@@ -167,7 +185,7 @@ def heartbeat_if_due(now: float | None = None) -> bool:
     except (TypeError, ValueError):
         pass
     try:
-        _post(_payload("heartbeat", s[KEY_EMAIL], s[KEY_ID]))
+        _post(_payload("heartbeat", s[KEY_EMAIL], s[KEY_ID], s.get(KEY_NAME) or ""))
     except AccountError:
         return False
     _store(**{KEY_SEEN: now})
@@ -181,6 +199,6 @@ def start_heartbeat() -> None:
 def delete_my_data() -> None:
     """Obriši red ove instalacije iz tabele, pa i prijavu iz podešavanja."""
     s = _settings()
-    if signed_in(s):
+    if s.get(KEY_EMAIL) and s.get(KEY_ID):
         _post(_payload("delete", s[KEY_EMAIL], s[KEY_ID]))
-    _store(**{KEY_EMAIL: None, KEY_ID: None, KEY_SINCE: None, KEY_SEEN: None})
+    _store(**{KEY_NAME: None, KEY_EMAIL: None, KEY_ID: None, KEY_SINCE: None, KEY_SEEN: None})

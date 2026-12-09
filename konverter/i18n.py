@@ -5,10 +5,10 @@
     t("Konvertujem {n} od {total}", n=2, total=5)
     tn(5, "{n} fajl", "{n} fajla", "{n} fajlova")      # 1 fajl / 2 fajla / 5 fajlova
 
-Engleski katalog je i18n_en.MESSAGES: {srpski tekst: prevod}. Za tn() je ključ
+Katalozi i18n_en / i18n_es / i18n_de .MESSAGES: {srpski tekst: prevod}. Za tn() je ključ
 srpski oblik za jedninu, a prevod par (jednina, množina). Tekst bez prevoda ostaje
-srpski. Jezik se bira u podešavanjima (ključ „jezik“: sistem | sr | en) i menja se
-ponovnim pokretanjem prozora — vidi init() i relaunch_command().
+srpski. Podrazumevano je engleski; u podešavanjima se bira (ključ „jezik“:
+sistem | en | sr | es | de) i menja se ponovnim pokretanjem prozora — vidi init().
 """
 
 from __future__ import annotations
@@ -20,10 +20,11 @@ from pathlib import Path
 
 SETTING_KEY = "jezik"
 ENV_KEY = "KONVERTER_JEZIK"
-SYSTEM, SR, EN = "sistem", "sr", "en"
-CHOICES = (SYSTEM, SR, EN)
-DEFAULT_CHOICE = EN        # bez izbora u podešavanjima: engleski (srpski i „kao sistem“ su izbor)
-LANGUAGES = (SR, EN)
+SYSTEM, SR, EN, ES, DE = "sistem", "sr", "en", "es", "de"
+CHOICES = (SYSTEM, EN, SR, ES, DE)
+DEFAULT_CHOICE = EN        # bez izbora u podešavanjima: engleski
+LOCKED: str | None = None  # jezik za sve bez izbora (None = bira se u podešavanjima)
+LANGUAGES = (SR, EN, ES, DE)
 
 _language = SR
 _catalogs: dict[str, dict] = {SR: {}}
@@ -34,6 +35,10 @@ def _catalog(code: str) -> dict:
         try:
             if code == EN:  # običan import, da ga PyInstaller vidi i spakuje
                 import i18n_en as mod
+            elif code == ES:
+                import i18n_es as mod
+            elif code == DE:
+                import i18n_de as mod
             else:
                 mod = importlib.import_module(f"i18n_{code}")
             _catalogs[code] = dict(mod.MESSAGES)
@@ -96,8 +101,9 @@ def language() -> str:
 # ---------------------------------------------------------------- izbor jezika
 
 def language_for_langid(langid: int) -> str:
-    """Srpski, hrvatski, bosanski i crnogorski (sr-ME) imaju isti primarni jezik 0x1A -> sr, ostalo -> en."""
-    return SR if langid & 0x3FF == 0x1A else EN
+    """Srpski, hrvatski, bosanski i crnogorski (sr-ME) imaju isti primarni jezik 0x1A -> sr;
+    španski 0x0A -> es, nemački 0x07 -> de; ostalo -> en."""
+    return {0x1A: SR, 0x0A: ES, 0x07: DE}.get(langid & 0x3FF, EN)
 
 
 def system_language() -> str:
@@ -126,6 +132,9 @@ def init(settings: dict | None = None) -> str:
     if forced in LANGUAGES:
         set_language(forced)
         return _language
+    if LOCKED:
+        set_language(LOCKED)
+        return _language
     if settings is None:
         try:
             from ui_common import load_settings
@@ -148,7 +157,7 @@ def save_choice(choice: str):
 
 def choice_labels() -> list[tuple[str, str]]:
     """Opcije za Segmented/meni. Ime jezika je uvek na tom jeziku."""
-    return [(SYSTEM, t("Kao sistem")), (SR, "Srpski"), (EN, "English")]
+    return [(EN, "English"), (SR, "Srpski"), (ES, "Español"), (DE, "Deutsch"), (SYSTEM, t("Kao sistem"))]
 
 
 def relaunch_command(script: str | Path, args: list[str] | tuple = ()) -> list[str]:

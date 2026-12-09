@@ -989,4 +989,25 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "Brisanje nije uspelo: {e}": "Deleting failed: {e}",
     "Tvoji podaci su obrisani. Aplikacija se sada zatvara.": "Your data has been deleted. The app will now close.",
     "Nalog": "Account",
+    # prijava: ime i e-mail; nadogradnja; izbor jezika
+    "Upiši svoje ime i prezime.": "Enter your first and last name.",
+    "Za korišćenje aplikacije upiši svoje ime i e-mail adresu. Čuvaju se samo da bi autor znao ko koristi "
+    "aplikaciju; ne dele se i ne koriste za reklame.":
+        "To use the app, enter your name and e-mail address. They are stored only so that the author knows who "
+        "uses the app; they are never shared or used for advertising.",
+    "Ime i prezime": "First and last name",
+    "Prijavljen": "Signed in as",
+    "Ime, e-mail, nasumični broj instalacije, verzija aplikacije, vrsta procesora i jezik čuvaju se u autorovoj "
+    "tabeli korisnika, uz datum prijave i poslednjeg korišćenja.":
+        "Your name, e-mail, a random installation ID, the app version, processor type and language are stored in "
+        "the author's user list, with the dates of sign-in and last use.",
+    "Tvoje ime, e-mail i podaci ove instalacije biće obrisani iz tabele korisnika. Aplikacija se zatim zatvara; "
+    "sledeći put ćeš morati ponovo da se prijaviš. Nastavi?":
+        "Your name, e-mail and this installation's data will be deleted from the user list. The app then closes; "
+        "next time you will have to sign in again. Continue?",
+    "Ažuriranje — {name}": "Updating — {name}",
+    "Ažuriram {name}…": "Updating {name}…",
+    "Aplikacija će se sama ponovo otvoriti za nekoliko sekundi.": "The app will reopen by itself in a few seconds.",
+    "„Kao sistem“ bira jezik Windowsa (srpski, španski ili nemački), inače engleski.":
+        "“Same as system” uses the Windows language (Serbian, Spanish or German), otherwise English.",
 }

@@ -3,7 +3,7 @@
 *(Srpski prevod je [ispod](#obaveštenje-o-privatnosti-srpski).)*
 
 File Converter converts your documents **on your own computer**. Your documents are never uploaded
-anywhere. To use the official installer you sign in with your e-mail address once; this notice
+anywhere. To use the official installer you sign in with your name and e-mail address once; this notice
 explains what is stored and why.
 
 **Who is responsible:** Milos Knezevic, the author of File Converter
@@ -15,6 +15,7 @@ When you sign in, and at most once a day while you use the app, File Converter s
 
 | Data | Example | Why |
 |---|---|---|
+| your name | `Ana Petrović` | to know who uses the app |
 | your e-mail address | `name@example.com` | to know who uses the app |
 | a random installation ID | `3f2a…-…` | to tell your computers apart and to let you delete your data |
 | app version | `1.5.0` | to see which versions are in use |
@@ -29,7 +30,7 @@ by the app (Google, which hosts the list, may log technical access data on its s
 
 The list is a Google Sheet in the author's Google account (Google LLC acts as the hosting
 provider). Only the author can open it. Your entry is kept until you delete it or until File
-Converter is discontinued. Your e-mail is **never shared, sold or used for advertising or
+Converter is discontinued. Your name and e-mail are **never shared, sold or used for advertising or
 newsletters**.
 
 ## Legal basis
@@ -57,7 +58,7 @@ The source code is public, so anyone can check exactly what is sent:
 File Converter konvertuje dokumente **na tvom računaru**; dokumenti se nikad nigde ne šalju. Uz
 zvanični instaler prijavljuješ se jednom e-mail adresom.
 
-- **Šta se čuva:** e-mail, nasumični broj instalacije, verzija aplikacije, vrsta procesora
+- **Šta se čuva:** ime, e-mail, nasumični broj instalacije, verzija aplikacije, vrsta procesora
   (arm64/x64), jezik interfejsa, datum prijave i poslednjeg korišćenja (javljanje najviše jednom
   dnevno). Ništa drugo: ni dokumenti, ni imena fajlova, ni istorija.
 - **Gde:** u Google tabeli autora (Miloš Knežević); samo autor može da je otvori. E-mail se nikad

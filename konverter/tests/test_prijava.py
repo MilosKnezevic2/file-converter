@@ -79,12 +79,14 @@ def test_required():
 def test_flow():
     Fake.posts.clear()
     Fake.mode = "ok"
-    account.register("  Ana@Primer.RS ")
+    account.register("  Ana   Petrović ", "  Ana@Primer.RS ")
     s = ui_common.load_settings()
     assert s[account.KEY_EMAIL] == "ana@primer.rs" and len(s[account.KEY_ID]) == 36, s
+    assert s[account.KEY_NAME] == "Ana Petrović", s
     p = Fake.posts[-1]
     assert p["action"] == "register" and p["email"] == "ana@primer.rs" and p["install_id"] == s[account.KEY_ID]
-    assert set(p) == {"action", "email", "install_id", "app", "version", "arch", "lang"}, p   # ništa više
+    assert p["name"] == "Ana Petrović"
+    assert set(p) == {"action", "name", "email", "install_id", "app", "version", "arch", "lang"}, p   # ništa više
     assert account.signed_in()
 
     # javljanje: ne pre isteka dana, pa jednom posle
@@ -92,10 +94,17 @@ def test_flow():
     assert not account.heartbeat_if_due() and len(Fake.posts) == n
     assert account.heartbeat_if_due(now=time.time() + account.HEARTBEAT + 5)
     assert Fake.posts[-1]["action"] == "heartbeat" and Fake.posts[-1]["install_id"] == s[account.KEY_ID]
+    assert Fake.posts[-1]["name"] == "Ana Petrović"
 
     # ponovna prijava iste instalacije zadržava ID
-    account.register("nova@primer.rs")
+    account.register("Ana Petrović", "nova@primer.rs")
     assert ui_common.load_settings()[account.KEY_ID] == s[account.KEY_ID]
+    # prijava iz 1.6.0 (bez imena) se traži ponovo
+    ui_common.save_settings({**ui_common.load_settings(), account.KEY_NAME: ""})
+    assert not account.signed_in()
+    account.register("Ana Petrović", "nova@primer.rs")
+    for bad in ("", " ", "1", "12345"):
+        assert not account.valid_name(bad), bad
 
     # greške: poruka korisniku, prijava se ne pamti
     account.delete_my_data()
@@ -103,7 +112,7 @@ def test_flow():
     for mode, needle in (("down", "nije dostupan"), ("garbage", "neočekivan"), ("email", "nije ispravna")):
         Fake.mode = mode
         try:
-            account.register("ana@primer.rs")
+            account.register("Ana Petrović", "ana@primer.rs")
             raise AssertionError(mode)
         except account.AccountError as e:
             assert needle in str(e), (mode, str(e))
@@ -119,6 +128,9 @@ def test_ui():
     root.withdraw()
     try:
         dlg = account_ui.SignInDialog(root)
+        dlg._ok()
+        assert "ime i prezime" in dlg.error.cget("text")              # bez imena nema prijave
+        dlg.name_var.set("Ivan Ivić")
         dlg.var.set("pogresno")
         dlg._ok()
         assert "ispravnu" in dlg.error.cget("text")
@@ -131,7 +143,7 @@ def test_ui():
         while dlg.winfo_exists() and time.time() < deadline:
             root.update()
             time.sleep(0.02)
-        assert dlg.ok and account.email() == "ivan@primer.rs"
+        assert dlg.ok and account.email() == "ivan@primer.rs" and account.name() == "Ivan Ivić"
 
         # Podešavanja → Nalog → Obriši moje podatke
         from tkinter import messagebox
@@ -161,7 +173,7 @@ def test_real():
         print("  prava tabela: preskočeno (KF_PRIJAVA_PRAVA=1)")
         return
     os.environ.pop("KONVERTER_PRIJAVA_URL", None)
-    account.register("test.file.converter@example.com")
+    account.register("Test File Converter", "test.file.converter@example.com")
     assert account.heartbeat_if_due(now=time.time() + account.HEARTBEAT + 5)
     account.delete_my_data()
     print("  prava tabela: upis, javljanje i brisanje: OK")

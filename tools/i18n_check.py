@@ -29,7 +29,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent / "konverter"
 EXTRA = [Path(__file__).resolve().parent.parent / "installer"]  # setup.exe i Deinstaliraj.exe koriste isti katalog
 SKIP_DIRS = {"tests", "integration", "__pycache__", "build", "dist"}
-SKIP_FILES = {"i18n_en.py"}
+SKIP_FILES = {"i18n_en.py", "i18n_es.py", "i18n_de.py"}
+OTHER = ("es", "de")   # ostali katalozi: moraju imati sve ključeve iz koda, sa istim placeholder-ima
 
 SERBIAN = re.compile(r"[čćšđžČĆŠĐŽ]")
 WORD = re.compile(r"[A-Za-zčćšđžČĆŠĐŽ]{2,}")
@@ -282,11 +283,11 @@ def _is_main_guard(test: ast.AST) -> bool:
             and any(isinstance(c, ast.Constant) and c.value == "__main__" for c in test.comparators))
 
 
-def load_catalog(root: Path) -> dict:
-    path = root / "i18n_en.py"
+def load_catalog(root: Path, code: str = "en") -> dict:
+    path = root / f"i18n_{code}.py"
     if not path.exists():
         return {}
-    spec = importlib.util.spec_from_file_location("_i18n_en_check", path)
+    spec = importlib.util.spec_from_file_location(f"_i18n_{code}_check", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return dict(mod.MESSAGES)
@@ -375,6 +376,29 @@ def main(argv=None) -> int:
         print(f"  {loc}\n      {key!r}")
     for f in section("Prevodi koji ne odgovaraju ključu", r["mismatch"]):
         print(f"  {f.file}:{f.line}  {f.text!r}\n      {f.hint}")
+    used = {k: kind for _, k, kind, _ in r["keys"]}
+    for code in OTHER:
+        if not (a.putanja.resolve() / f"i18n_{code}.py").exists():
+            continue                       # projekat bez tog jezika
+        cat = load_catalog(a.putanja.resolve(), code)
+        missing = sorted(k for k in used if k not in cat and k in r["catalog"])
+        for k in section(f"Ključevi bez prevoda u i18n_{code}.py", missing):
+            print(f"  {k!r}")
+        wrong = []
+        for k, kind in used.items():
+            if k not in cat:
+                continue
+            forms = cat[k] if isinstance(cat[k], tuple) else (cat[k],)
+            if kind == "tn" and not isinstance(cat[k], tuple):
+                wrong.append((k, "tn ključ traži par (jednina, množina)"))
+            want = placeholders(k) | ({"n"} if kind == "tn" else set())
+            for f in forms:
+                got = placeholders(f)
+                if got - want or (kind != "tn" and got != placeholders(k)):
+                    wrong.append((k, f"placeholder-i: {sorted(got)}"))
+        for k, why in section(f"Prevodi u i18n_{code}.py koji ne odgovaraju ključu", wrong):
+            print(f"  {k!r}")
+            print(f"      {why}")
     if r["dynamic"]:  # samo upozorenje: ne kvari izlazni kod
         print(f"\n== Ključevi koji nisu literal ({len(r['dynamic'])}) — proveri ručno")
         for f in r["dynamic"]:
