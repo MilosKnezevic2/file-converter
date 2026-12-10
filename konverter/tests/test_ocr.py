@@ -147,6 +147,40 @@ def test_languages():
     assert ocr.is_available()
 
 
+def test_batch_edge():
+    """Red čitan u grupi sa širim redom: znak na samoj ivici (tačka na kraju rečenice) ostaje.
+
+    Model ga ponekad postavi jedan korak iza širine reda; ranije se izlaz sekao tačno na širini."""
+    import numpy as np
+
+    import ocr_engine
+
+    table = ["", "a", "."]
+
+    class Sess:                                   # 8 px po koraku, kao pravi model
+        def run(self, _, feed):
+            x = feed["x"]
+            steps = x.shape[3] // 8
+            prob = np.zeros((x.shape[0], steps, len(table)), np.float32)
+            prob[:, :, 0] = 1.0
+            for b in range(x.shape[0]):
+                width = int((x[b, 0, 0] != 0).sum())          # dopuna je 0
+                used = round(steps * width / x.shape[3])
+                prob[b, 0, :] = (0, 1, 0)                     # „a“ na početku
+                if used < steps:
+                    prob[b, used, :] = (0, 0, 1)              # „.“ korak iza širine reda
+            return [prob]
+
+    eng = object.__new__(ocr_engine.Engine)
+    eng.rec, eng.chars = {"latin": Sess()}, {"latin": table}
+    h = ocr_engine.REC_H
+    crops = [np.full((h, 10 * h, 3), 40, np.uint8), np.full((h, 40 * h, 3), 40, np.uint8)]
+    lines = [ocr_engine._Line(np.zeros((4, 2), np.float32), 1.0) for _ in crops]
+    eng._read(lines, crops, "latin")
+    assert lines[0].text == "a.", lines[0].text
+    assert all(0 <= x <= lines[0].width for _, x, _ in lines[0].chars[:1])
+
+
 def test_needs_ocr(scan: Path):
     assert ocr.needs_ocr(scan)
     assert ocr.pages_needing_ocr(scan) == [0]     # druga strana ima pravi tekst
@@ -369,7 +403,7 @@ def main():
     TMP.mkdir(parents=True)
     try:
         scan = make_scan(TMP / "sken.pdf", native_page=True)
-        for test in (test_languages, test_modes, test_ui):
+        for test in (test_languages, test_modes, test_batch_edge, test_ui):
             print(test.__name__)
             test()
         for test in (test_needs_ocr, test_searchable, test_editable, test_unavailable, test_cancel,

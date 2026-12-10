@@ -274,7 +274,10 @@ class Engine:
                 width = prepared[i].shape[2]
                 steps = prob.shape[1]
                 used = max(1, int(round(steps * width / maxw)))
-                text, conf, chars = _ctc(prob[b, :used], table, width / used)
+                # Uži red u grupi je dopunjen do najšireg; znak na samoj ivici (tačka na kraju
+                # rečenice) model ponekad stavi korak iza širine reda, pa se čita i jedan korak više.
+                end = min(steps, used + 1)
+                text, conf, chars = _ctc(prob[b, :end], table, width / used)
                 if pads[i]:                                  # položaji znakova bez dodate beline
                     chars = [(ch, x - pads[i], p) for ch, x, p in chars]
                     width -= 2 * pads[i]
