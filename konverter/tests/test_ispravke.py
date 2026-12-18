@@ -448,6 +448,55 @@ def test_history():
 
 # ---------------------------------------------------------------- #22, #51 praćenje
 
+def test_word_pdf_watch():
+    """Word koji stoji dok otvara PDF (Office 16.0.20625.20232) gasi se i javlja WordPdfHang;
+    proces koji radi (troši procesor) se ne dira."""
+    import subprocess
+    import time
+
+    import converter as cv
+
+    def alive(proc):
+        return proc.poll() is None
+
+    idle = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    busy = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+    try:
+        # 1) stoji: nadzor ga gasi, blokirani poziv pukne, sesija ga zaboravlja
+        s = cv.OfficeSession()
+        s._pids["Word"] = {idle.pid}
+        s._apps["Word"] = object()
+        t0 = time.monotonic()
+        try:
+            with s.word_pdf_watch(idle_s=3, step=0.5):
+                while alive(idle) and time.monotonic() - t0 < 30:   # kao COM poziv koji čeka Word
+                    time.sleep(0.1)
+                raise OSError("RPC server is unavailable")
+        except cv.WordPdfHang:
+            pass
+        else:
+            raise AssertionError("očekivan WordPdfHang")
+        assert s.word_pdf_hung and not alive(idle) and "Word" not in s._apps and "Word" not in s._pids
+        assert time.monotonic() - t0 < 10, time.monotonic() - t0
+        # 2) radi: posle 5 s (duže od idle_s) i dalje živ, bez oznake zastoja
+        s2 = cv.OfficeSession()
+        s2._pids["Word"] = {busy.pid}
+        with s2.word_pdf_watch(idle_s=3, step=0.5):
+            time.sleep(5)
+        assert alive(busy) and not s2.word_pdf_hung
+        # 3) obična greška (ne zastoj) prolazi nepromenjena
+        try:
+            with s2.word_pdf_watch(idle_s=3, step=0.5):
+                raise ValueError("x")
+        except ValueError:
+            pass
+    finally:
+        for proc in (idle, busy):
+            proc.kill()
+            proc.wait()
+    print("  Word zaglavljen na PDF-u: ugašen i prijavljen; Word koji radi nije diran: OK")
+
+
 def test_watch_state():
     import watch_folder as wf
 
@@ -826,6 +875,7 @@ def main():
         test_stamp()
         test_history()
         test_watch_state()
+        test_word_pdf_watch()
         test_office_state()
         test_installer()
         test_pptx_fonts()

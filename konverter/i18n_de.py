@@ -782,4 +782,5 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     'Aplikacija će se sama ponovo otvoriti za nekoliko sekundi.': 'Die App öffnet sich in wenigen Sekunden von selbst wieder.',
     '„Kao sistem“ bira jezik Windowsa (srpski, španski ili nemački), inače engleski.': '„Wie System“ verwendet die Windows-Sprache (Serbisch, Spanisch oder Deutsch), sonst Englisch.',
     'Redosled menjaš prevlačenjem reda mišem ili sa Alt+↑/↓': 'Reihenfolge ändern: Zeile ziehen oder Alt+↑/↓',
+    'Word ne odgovara dok otvara PDF.': 'Word reagiert nicht mehr beim Öffnen der PDF.',
 }

@@ -39,6 +39,11 @@ class ConversionError(Exception):
     pass
 
 
+class WordPdfHang(ConversionError):
+    """Word je stao dok otvara PDF (bez dijaloga, bez rada procesora); viđeno u Office
+    16.0.20625.20232. Konverzija tada ide bez Worda (pdf_docx)."""
+
+
 # Posle ConversionError: images i output_options ga uvoze
 from images import IMAGE, IMAGE_EXT, IMAGES  # noqa: E402
 import output_options as oo  # noqa: E402
@@ -129,6 +134,32 @@ def _automation_pids(exe: str) -> set[int]:
     wmi = win32com.client.GetObject("winmgmts:")
     rows = wmi.ExecQuery(f"SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='{exe}'")
     return {int(r.ProcessId) for r in rows if r.CommandLine and "-embedding" in r.CommandLine.lower()}
+
+
+def _cpu_seconds(pids) -> float | None:
+    """Ukupno procesorsko vreme (kernel + user) procesa u sekundama; None ako nijedan ne postoji."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.windll.kernel32
+    total, seen = 0.0, False
+    for pid in pids:
+        h = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            continue
+        try:
+            t = [wintypes.FILETIME() for _ in range(4)]
+            if k32.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
+                for ft in t[2:]:
+                    total += ((ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 1e7
+                seen = True
+        finally:
+            k32.CloseHandle(h)
+    return total if seen else None
+
+
+WORD_IDLE_S = 30.0       # Word koji otvara PDF a ovoliko dugo skoro ne radi = zaglavljen
+WORD_IDLE_CPU = 1.0      # „skoro ne radi“: manje od ovoliko sekundi procesora u tom periodu
 
 
 def _kill(pid: int):
@@ -342,6 +373,7 @@ class OfficeSession:
         self._com_ready = False
         self.killed = False
         self._pdf_warning_held = False
+        self.word_pdf_hung = False         # Word se jednom zaglavio na PDF-u: ostali fajlovi idu bez njega
 
     def __enter__(self):
         import pythoncom
@@ -375,6 +407,59 @@ class OfficeSession:
         for pids in self._pids.values():
             for pid in pids:
                 _kill(pid)
+
+    @contextmanager
+    def word_pdf_watch(self, idle_s: float = WORD_IDLE_S, step: float = 2.0):
+        """Nadzor dok Word otvara PDF: ako skoro ne koristi procesor idle_s sekundi, gasi tu
+        skrivenu instancu (blokirani COM poziv tada pukne) i postavlja word_pdf_hung."""
+        import collections
+        import time
+
+        pids = set(self._pids.get("Word") or ())
+        done = threading.Event()
+
+        def watch():
+            samples = collections.deque()
+            while not done.wait(step):
+                cpu = _cpu_seconds(pids)
+                if cpu is None:
+                    return
+                now = time.monotonic()
+                samples.append((now, cpu))
+                while samples and now - samples[0][0] > idle_s:
+                    samples.popleft()
+                first = samples[0]
+                if now - first[0] >= idle_s - step and cpu - first[1] < WORD_IDLE_CPU:
+                    log.warning("Word ne odgovara %.0f s dok otvara PDF (procesor %.2f s); gasim ga",
+                                now - first[0], cpu - first[1])
+                    self.word_pdf_hung = True
+                    for pid in pids:
+                        _kill(pid)
+                    return
+
+        thread = None
+        if pids:                                            # bez poznatog procesa nema nadzora
+            thread = threading.Thread(target=watch, daemon=True, name="word-pdf-nadzor")
+            thread.start()
+        try:
+            yield
+        except Exception as e:
+            if self.word_pdf_hung:
+                raise WordPdfHang(t("Word ne odgovara dok otvara PDF.")) from e
+            raise
+        finally:
+            done.set()
+            if thread:
+                thread.join(5)
+            if self.word_pdf_hung:
+                self.forget("Word")
+
+    def forget(self, name: str):
+        """Zaboravi ugašenu instancu; sledeći app(name) pokreće novu."""
+        self._apps.pop(name, None)
+        pids = self._pids.pop(name, set())
+        if pids:
+            _state_edit(lambda e: e.__setitem__("office", [r for r in e.get("office", []) if r[0] not in pids]))
 
     def blocking_dialogs(self) -> list[tuple[str, str]]:
         """Vidljivi prozori skrivenih Office instanci = dijalog koji čeka odgovor
@@ -695,10 +780,15 @@ def _fit_for_word(src: Path) -> Path:
 def pdf_to_word(session: OfficeSession, src: Path, dst: Path):
     src = _fit_for_word(src)
     word = session.app("Word")
-    doc = retry(lambda: word.Documents.Open(
-        str(src), ConfirmConversions=False, ReadOnly=True, AddToRecentFiles=False,
-        Format=0, Visible=False,
-    ))
+
+    def open_pdf():
+        if session.word_pdf_hung:                       # ugašen: ne ponavljaj poziv mrtvoj instanci
+            raise WordPdfHang(t("Word ne odgovara dok otvara PDF."))
+        return word.Documents.Open(str(src), ConfirmConversions=False, ReadOnly=True,
+                                   AddToRecentFiles=False, Format=0, Visible=False)
+
+    with session.word_pdf_watch():
+        doc = retry(open_pdf)
     try:
         retry(lambda: doc.SaveAs2(str(dst), FileFormat=16))  # 16 = wdFormatDocumentDefault (.docx)
     finally:
@@ -716,21 +806,17 @@ def _pdf_to_word_mode(session, pdf: Path, out: Path, mode: str, fonts: bool, ref
             mode = WORD_FLOW
     if mode == WORD_FLOW and _scan_word(pdf, out, progress):
         return
+    if mode == WORD_FLOW and session is not None and session.word_pdf_hung:
+        mode = WORD_EXACT                     # Word se već zaglavio u ovoj seriji: ne čekaj ponovo
     if mode == WORD_EXACT:
-        import pdf_docx
-
-        export = None
-        if refine and session is not None:
-            export = lambda a, b: word_to_pdf(session, Path(a), Path(b))  # noqa: E731
-        work = Path(tempfile.mkdtemp(prefix="konv_"))
-        try:
-            tmp = work / "out.docx"           # kratka putanja; Word izvozi iz nje
-            pdf_docx.convert(pdf, tmp, progress=progress, embed_fonts=fonts, export_pdf=export)
-            shutil.move(str(tmp), _long(out))
-        finally:
-            _rmtree(work)
+        _pdf_docx_word(session, pdf, out, fonts, refine, progress)
         return
-    _via_temp_copy(session, pdf_to_word, pdf, out)
+    try:
+        _via_temp_copy(session, pdf_to_word, pdf, out)
+    except WordPdfHang:
+        log.warning("PDF -> Word bez Worda (pdf_docx), jer se Word zaglavio: %s", pdf.name)
+        _pdf_docx_word(session, pdf, out, fonts, refine, progress)
+        return
     if fonts:
         try:
             import word_fonts
@@ -738,6 +824,22 @@ def _pdf_to_word_mode(session, pdf: Path, out: Path, mode: str, fonts: bool, ref
             word_fonts.apply(_long(out), pdf)
         except Exception:
             log.exception("Vraćanje originalnih fontova u Word dokument nije uspelo")
+
+
+def _pdf_docx_word(session, pdf: Path, out: Path, fonts: bool, refine: bool, progress=None):
+    """PDF -> Word sopstvenim konverterom (Word samo proverava izgled, ako je dostupan)."""
+    import pdf_docx
+
+    export = None
+    if refine and session is not None:
+        export = lambda a, b: word_to_pdf(session, Path(a), Path(b))  # noqa: E731
+    work = Path(tempfile.mkdtemp(prefix="konv_"))
+    try:
+        tmp = work / "out.docx"           # kratka putanja; Word izvozi iz nje
+        pdf_docx.convert(pdf, tmp, progress=progress, embed_fonts=fonts, export_pdf=export)
+        shutil.move(str(tmp), _long(out))
+    finally:
+        _rmtree(work)
 
 
 def _scan_word(pdf: Path, out: Path, progress=None) -> bool:
