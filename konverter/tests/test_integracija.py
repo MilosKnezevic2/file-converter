@@ -132,6 +132,10 @@ def main():
         root.update()
         assert app.newbar.winfo_manager(), "posle serije treba ponuditi novu konverziju"
         assert "sa greškom" in app.newbar_text.cget("text") or "failed" in app.newbar_text.cget("text")
+        assert app.btn_out_folder.winfo_manager(), "posle uspešne konverzije traka nudi fasciklu sa rezultatima"
+        folders = app._result_folders()
+        assert folders and all(f == r.parent and r.exists() for f, r in folders), folders
+        assert {r.name for _, r in folders} <= {"a.xlsx", "z.xlsx"}, folders
 
         # Slike u PDF: izbor „PDF“ važi za sve fajlove; PDF-ovi su već PDF i preskaču se
         app._add_paths([str(src / n) for n in ("s1.png", "s2.png")])

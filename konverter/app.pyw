@@ -435,12 +435,16 @@ class App:
         # Posle serije: traka „Završeno — nova konverzija?“ (ne prekida rad kao modalni prozor)
         self.newbar = tk.Frame(wrap, bg=C["accent_soft"], padx=px(12), pady=px(8))
         self.newbar_text = tk.Label(self.newbar, text="", font=(ui.FONT, 10), bg=C["accent_soft"], fg=C["text"],
-                                    anchor="w", justify="left")
-        self.newbar_text.pack(side="left", fill="x", expand=True)
+                                    anchor="w", justify="left", wraplength=px(300))
         self.btn_new = FlatButton(self.newbar, t("Nova konverzija"), self._new_conversion, primary=True)
         self.btn_new.pack(side="right")
         self.btn_keep = FlatButton(self.newbar, t("Zadrži listu"), self._hide_newbar)
         self.btn_keep.pack(side="right", padx=(0, px(8)))
+        # Fascikla sa rezultatima ove serije (vidi se samo kad je bar jedan fajl uspeo)
+        self.btn_out_folder = FlatButton(self.newbar, t("Otvori fasciklu"), self._open_result_folders)
+        # Tekst se pakuje posle dugmadi: dugmad zadržavaju svoju širinu, tekst se prelama u ostatak
+        self.newbar_text.pack(side="left", fill="x", expand=True)
+        self.newbar_text.bind("<Configure>", lambda e: self.newbar_text.configure(wraplength=max(px(120), e.width)))
         self._refresh_buttons()
 
     def _option_box(self, label: str) -> tk.Frame:
@@ -1530,8 +1534,29 @@ class App:
         else:
             text = t("Konverzija je završena: {done} uspešno.", done=done)
         self.newbar_text.configure(text=text + "  " + t("Da li si završio i želiš novu konverziju? Lista će biti očišćena."))
+        if self._result_folders() and not self.btn_out_folder.winfo_manager():
+            self.btn_out_folder.pack(side="right", padx=(0, px(8)), after=self.btn_keep)
+        elif not self._result_folders() and self.btn_out_folder.winfo_manager():
+            self.btn_out_folder.pack_forget()
         if not self.newbar.winfo_manager():
             self.newbar.pack(side="bottom", fill="x", pady=(px(10), 0), after=self.bottom_bar)
+
+    def _result_folders(self, limit: int = 5) -> list[tuple[Path, Path]]:
+        """(fascikla, fajl koji se označi) za rezultate poslednje serije; jedna stavka po fascikli."""
+        out: dict[str, tuple[Path, Path]] = {}
+        for r in reversed(self.batch_results or ([self.last_result] if self.last_result else [])):
+            if r and r.exists():
+                out.setdefault(str(r.parent).lower(), (r.parent, r))
+        return list(out.values())[:limit]
+
+    def _open_result_folders(self):
+        """Otvori fasciklu (ili fascikle) gde su sačuvani rezultati, sa označenim fajlom."""
+        folders = self._result_folders()
+        if not folders:
+            self._open_folder()
+            return
+        for _, target in folders:
+            subprocess.Popen(["explorer", "/select,", str(target)])
 
     def _hide_newbar(self):
         if self.newbar.winfo_manager():
