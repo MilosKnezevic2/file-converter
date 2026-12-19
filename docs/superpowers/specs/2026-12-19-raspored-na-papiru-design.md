@@ -59,7 +59,7 @@ Danas aplikacija ne dopušta ništa od toga: slika se samo smanji i centrira, je
 - **Veličine:** A4 je 210 × 297 mm, Letter 215,9 × 279,4 mm. Položeno samo zamenjuje širinu i visinu.
 - **Sigurna ivica:** 5 mm. Pregled je crta isprekidano, jer većina štampača ne štampa bliže ivici.
 - **Ograničenje:** slika sme da pređe sigurnu ivicu, ali ne sme izaći sa papira.
-- **Promena papira:** sve slike se ponovo slože. Prethodni ručni položaji se gube, a pre toga se pita da li je to u redu, ako je nešto bilo pomereno rukom. Mere slika ostaju tačne; smanjuje se samo mera veća od novog papira, a slika na „Cela strana“ prati novi papir.
+- **Promena papira:** sve slike se ponovo slože. Prethodni ručni položaji se gube, a pre toga se pita da li je to u redu, ako je nešto bilo pomereno rukom. Mere koje je korisnik zadao ostaju tačne; smanjuje se samo mera veća od novog papira, a slika na „Cela strana“ prati novi papir. Slika na početnoj (prirodnoj) veličini koja ne staje u sigurnu oblast novog papira prelazi na „Cela strana“.
 
 ### Veličina slike
 - Širina i visina se upisuju u mm, sa korakom 0,5 mm, u rasponu od 5 mm do mere papira.

@@ -533,6 +533,10 @@ def test_apply_to_all():
     lay.turn(1)                                # sada položena 90 × 60
     lay.apply_to_all(1, None)
     assert close(lay.pictures[0].size_mm, (90, 60)) and close(lay.pictures[1].size_mm, (90, 60))
+    # i izvorna slika postaje mera koju je korisnik zadao (ne prelazi na „cela“ pri slaganju)
+    fresh = PaperLayout.create(sources, preset="cela")
+    fresh.apply_to_all(0, None)
+    assert all(p.user_size for p in fresh.pictures)
     # „cela“ svima, i na položenom papiru
     lay.set_paper("A4", LANDSCAPE)
     lay.apply_to_all(2, "cela")

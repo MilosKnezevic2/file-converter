@@ -198,7 +198,7 @@ class PaperLayout:
             for i in range(len(self.pictures)):
                 if i != pic:
                     self._fit_box(i, box)
-                    self.pictures[i].user_size = True
+                self.pictures[i].user_size = True
         else:
             if key not in _PRESET_MM:
                 raise ValueError(f"preset={key!r}")
