@@ -647,7 +647,7 @@ class LayoutDialog:
         whole = self._preset_of(pic) == "cela"
         self.layout.turn(pic)
         if whole:                        # „Cela strana“ ostaje cela strana i posle okretanja
-            self.layout.apply_preset(pic, "cela")
+            self.layout.apply_preset(pic, "cela", by_hand=False)
         self._reflow([pic])
         self.select_picture(pic, from_list=True)
 
@@ -656,6 +656,20 @@ class LayoutDialog:
             self._commit_size(row.pic, "w")
             self._commit_size(row.pic, "h")
             self._commit_copies(row.pic)
+
+    def _commit_focused(self):
+        """Nepotvrđen upis u polje (mera ili kopije) potvrđuje se odmah. Inače bi ga potvrdio tek FocusOut
+        posle klika na platno, a ponovno slaganje bi stiglo usred prevlačenja. Samo polje sa fokusom može
+        imati nepotvrđen upis (ostala je potvrdio njihov FocusOut), pa se ostali redovi ne osvežavaju."""
+        try:
+            w = self.top.focus_lastfor()
+        except (tk.TclError, KeyError):
+            return
+        for row in self.rows:
+            if w is row.w_entry or w is row.h_entry:
+                self._commit_size(row.pic, "w" if w is row.w_entry else "h")
+            elif w is row.copies_entry:
+                self._commit_copies(row.pic)
 
     # ------------------------------------------------------------------ izbor
 
@@ -769,7 +783,7 @@ class LayoutDialog:
         lay.set_paper(paper, orient)
         if whole:                       # „Cela strana“ prati novi papir
             for i in whole:
-                lay.apply_preset(i, "cela")
+                lay.apply_preset(i, "cela", by_hand=False)
             lay.pack()
         self._restore_sel(key)
         self.page = 0 if self.selected is None else lay.placements[self.selected].page
@@ -902,6 +916,7 @@ class LayoutDialog:
         self.canvas.configure(cursor="fleur" if hit is not None else "")
 
     def _press(self, e):
+        self._commit_focused()           # pre pogotka: klik hvata sliku koja je posle upisa ispod miša
         self.canvas.focus_set()
         x, y = self.to_mm(e.x, e.y)
         i = self._hit(x, y)

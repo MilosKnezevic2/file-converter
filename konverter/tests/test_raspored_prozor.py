@@ -661,6 +661,83 @@ def test_turn_whole_page(root):
         dlg.cancel()
 
 
+def test_exact_size_over_safe_area(root):
+    """Upisana mera veća od sigurne površine (200 mm na uspravnom A4) ostaje tačna i posle ponovnog slaganja."""
+    f1 = make_png("foto1.png", 1200, 900, "blue", dpi=72)      # 4:3, počinje na „Cela strana“ 200 × 150
+    small = make_png("mala2.png", 100, 100, "green", dpi=96)   # 26,5 mm
+    dlg = new_dialog(root, [f1, small], settings={})
+    lay = dlg.layout
+    row = dlg.rows[0]
+    try:
+        assert close(lay.pictures[0].size_mm, (200, 150)) and not lay.manually_moved
+        type_in(root, row.w_entry, row.w_var, "210")
+        assert close(lay.pictures[0].size_mm, (210, 157.5)), lay.pictures[0].size_mm
+        assert row.w_var.get() == "210" and not lay.manually_moved
+        assert all_inside(lay) and not lay.overlaps(), spots(lay)
+        type_in(root, row.w_entry, row.w_var, "297")      # papir je granica, ne sigurna ivica
+        assert close(lay.pictures[0].size_mm[0], 210) and row.w_var.get() == "210", row.w_var.get()
+        # strelica gore sa 200 ide preko 200
+        type_in(root, row.w_entry, row.w_var, "200")
+        row.w_entry.invoke("buttonup")
+        assert close(lay.pictures[0].size_mm[0], 200.5), lay.pictures[0].size_mm
+        assert row.w_var.get() == "200,5"
+        # korak visine koji gura širinu preko 200
+        type_in(root, row.h_entry, row.h_var, "150")
+        row.h_entry.invoke("buttonup")
+        assert close(lay.pictures[0].size_mm[1], 150.5) and lay.pictures[0].size_mm[0] > 200, lay.pictures[0].size_mm
+        # „Složi ponovo“ i promena papira ne vraćaju na „Cela strana“
+        type_in(root, row.w_entry, row.w_var, "210")
+        dlg.repack()
+        assert close(lay.pictures[0].size_mm[0], 210) and all_inside(lay) and not lay.overlaps()
+        dlg._change_paper("A4", "landscape", dlg.orient_seg)
+        assert close(lay.pictures[0].size_mm[0], 210), lay.pictures[0].size_mm
+        dlg._change_paper("A4", "portrait", dlg.orient_seg)
+        assert close(lay.pictures[0].size_mm[0], 210) and all_inside(lay) and not lay.overlaps(), spots(lay)
+    finally:
+        dlg.cancel()
+
+
+def type_in(root, widget, var, text):
+    """Kao korisnik: fokus u polje, upis, Enter (FocusOut prethodnog polja osvežava ceo red pre upisa)."""
+    focus(root, widget)
+    var.set(text)
+    widget.event_generate("<Return>")
+
+
+def all_inside(lay):
+    pw, ph = lay.page_size()
+    e = 1e-6
+    return all(x0 >= -e and y0 >= -e and x1 <= pw + e and y1 <= ph + e
+               for x0, y0, x1, y1 in (lay.rect(i) for i in range(len(lay.placements))))
+
+
+def test_press_commits_field(root, a):
+    """Klik na sliku dok polje mere ima nepotvrđen upis: upis se potvrdi PRE izbora slike,
+    pa ponovno slaganje ne stiže usred prevlačenja."""
+    a2 = make_png("vizitkarta2.png", 850, 550, "blue")
+    dlg = new_dialog(root, [a, a2], settings=CARDS)
+    lay = dlg.layout
+    try:
+        assert spots(lay) == [(0, 5, 5, 0), (1, 95, 5, 0)], spots(lay)
+        row = dlg.rows[0]
+        focus(root, row.w_entry)
+        row.w_var.set("40")                                      # otkucano, bez Enter
+        # slika 1 je na x 95..180, a posle upisa (slika 0 uža) na 50..135: x = 100 je u obe
+        x, y = map(round, dlg.to_canvas(100, 30))
+        dlg.canvas.event_generate("<ButtonPress-1>", x=x, y=y)
+        assert close(lay.pictures[0].size_mm[0], 40), lay.pictures[0].size_mm   # potvrđeno odmah
+        assert spots(lay) == [(0, 5, 5, 0), (1, 50, 5, 0)], spots(lay)
+        pump(root)                                               # FocusOut polja stiže posle pritiska
+        d = dlg._drag
+        assert d is not None and dlg.selected == d["i"] and dlg.selected_picture() == 1, (d, dlg.selected)
+        p = lay.placements[d["i"]]
+        assert (p.x, p.y) == d["start"], ((p.x, p.y), d["start"])   # nije ponovo složeno posle pritiska
+        assert close(lay.pictures[0].size_mm[0], 40) and row.w_var.get() == "40"
+        dlg.canvas.event_generate("<ButtonRelease-1>", x=x, y=y)
+    finally:
+        dlg.cancel()
+
+
 def test_decimal_comma(root, b):
     """Polja mera: decimalni zarez u srpskom, nemačkom i španskom, tačka u engleskom; strelice rade i sa zarezom."""
     try:
@@ -715,6 +792,8 @@ def main():
         test_reflow(root, a)
         test_apply_to_all(root, a)
         test_turn_whole_page(root)
+        test_exact_size_over_safe_area(root)
+        test_press_commits_field(root, a)
         test_decimal_comma(root, b)
     finally:
         root.destroy()

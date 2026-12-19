@@ -52,11 +52,15 @@ class Source:
 
 @dataclass
 class Picture:
-    """Slika u rasporedu; veličina i okretanje važe za sve njene kopije."""
+    """Slika u rasporedu; veličina i okretanje važe za sve njene kopije.
+
+    user_size: veličinu je zadao korisnik (upis, strelica, brza mera, „Primeni na sve“). Takvu meru
+    pack() ne dira, i kad je veća od sigurne površine; „Cela strana“ dobija samo početna veličina."""
     source: Source
     width_mm: float
     turned: int = 0     # 0, 90, 180 ili 270 stepeni u smeru kazaljke
     copies: int = 1
+    user_size: bool = False
 
     def _px(self) -> tuple[int, int]:
         w, h = self.source.px_w, self.source.px_h
@@ -105,7 +109,7 @@ class PaperLayout:
         lay.pictures = [Picture(s, 1.0) for s in sources]
         for i in range(len(lay.pictures)):
             if preset:
-                lay.apply_preset(i, preset)
+                lay.apply_preset(i, preset, by_hand=False)
             else:
                 lay._start_size(i)
         lay.pack()
@@ -118,7 +122,7 @@ class PaperLayout:
         if nw <= pw - 2 * SAFE_MM + _EPS and nh <= ph - 2 * SAFE_MM + _EPS:
             self._set_size(pic, nw)
         else:
-            self.apply_preset(pic, "cela")
+            self.apply_preset(pic, "cela", by_hand=False)
 
     # --- papir ---
 
@@ -127,6 +131,7 @@ class PaperLayout:
         return (h, w) if self.orientation == LANDSCAPE else (w, h)
 
     def set_paper(self, paper: str, orientation: str) -> None:
+        """Novi papir: mere ostaju tačne (smanjene samo ako su veće od papira), pa se sve ponovo složi."""
         _check_paper(paper, orientation)
         self.paper, self.orientation = paper, orientation
         for i, p in enumerate(self.pictures):
@@ -155,15 +160,20 @@ class PaperLayout:
 
     def set_width(self, pic: int, mm: float) -> None:
         self._set_size(pic, mm)
+        self.pictures[pic].user_size = True
 
     def set_height(self, pic: int, mm: float) -> None:
         w, h = self.pictures[pic]._px()
         self._set_size(pic, float(mm) * w / h)
+        self.pictures[pic].user_size = True
 
-    def apply_preset(self, pic: int, key: str) -> None:
-        """Brza mera: okreće se da prati sliku, a slika se uklapa cela."""
+    def apply_preset(self, pic: int, key: str, by_hand: bool = True) -> None:
+        """Brza mera: okreće se da prati sliku, a slika se uklapa cela.
+        by_hand=False: oznaka user_size ostaje kakva je (početna veličina, „cela“ koja prati papir ili okret)."""
         if key and key not in _PRESET_MM:
             raise ValueError(f"preset={key!r}")
+        if by_hand:
+            self.pictures[pic].user_size = True
         mm = _PRESET_MM.get(key)
         if mm is None:
             pw, ph = self.page_size()
@@ -188,6 +198,7 @@ class PaperLayout:
             for i in range(len(self.pictures)):
                 if i != pic:
                     self._fit_box(i, box)
+                    self.pictures[i].user_size = True
         else:
             if key not in _PRESET_MM:
                 raise ValueError(f"preset={key!r}")
@@ -249,7 +260,12 @@ class PaperLayout:
     # --- slaganje ---
 
     def pack(self) -> None:
-        """Police: redom iz liste, sleva nadesno pa red po red; nova strana kad ne stane."""
+        """Police: redom iz liste, sleva nadesno pa red po red; nova strana kad ne stane.
+
+        Početna veličina veća od sigurne površine postaje „Cela strana“, sama na strani. Mera koju je
+        zadao korisnik (user_size) ostaje: slika se slaže kao ostale i na kraju vraća na papir (_clamp),
+        pa prelazi sigurnu ivicu do ivice papira. Šira od sigurne površine je uvek prva u svom redu
+        (x = SAFE_MM), a viša je u prvom redu strane (y = SAFE_MM), pa je _clamp pomera samo ka praznom."""
         pw, ph = self.page_size()
         right, bottom = pw - SAFE_MM, ph - SAFE_MM
         placements: list[Placement] = []
@@ -257,9 +273,9 @@ class PaperLayout:
         used = after_alone = False      # ima li nečega na strani; da li je poslednja bila sama
         for pic, p in enumerate(self.pictures):
             w, h = p.size_mm
-            alone = w > right - SAFE_MM + _EPS or h > bottom - SAFE_MM + _EPS
-            if alone:                   # veće od sigurne površine: cela strana, sama na strani
-                self.apply_preset(pic, "cela")
+            alone = not p.user_size and (w > right - SAFE_MM + _EPS or h > bottom - SAFE_MM + _EPS)
+            if alone:                   # početna veličina veća od sigurne površine: cela strana, sama na strani
+                self.apply_preset(pic, "cela", by_hand=False)
                 w, h = p.size_mm
             for _ in range(p.copies):
                 if used and (alone or after_alone):
@@ -274,7 +290,7 @@ class PaperLayout:
                 x += w + GAP_MM
                 row_h = max(row_h, h)
         self.placements = placements
-        for i in range(len(placements)):   # izdužena slika (MIN_MM na kraćoj strani) može biti šira od sigurne površine
+        for i in range(len(placements)):   # ručna mera ili izdužena slika (MIN_MM) može preći sigurnu površinu
             self._clamp(i)
         self.page_count = max([p.page for p in placements], default=0) + 1
         self.manually_moved = False
@@ -376,7 +392,8 @@ class PaperLayout:
             "orientation": self.orientation,
             "page_count": self.page_count,
             "manually_moved": self.manually_moved,
-            "pictures": [{"width_mm": p.width_mm, "turned": p.turned, "copies": p.copies} for p in self.pictures],
+            "pictures": [{"width_mm": p.width_mm, "turned": p.turned, "copies": p.copies, "user_size": p.user_size}
+                         for p in self.pictures],
             "placements": [{"picture": p.picture, "x": p.x, "y": p.y, "page": p.page} for p in self.placements],
         }
 
@@ -386,7 +403,8 @@ class PaperLayout:
         if len(sources) != len(d["pictures"]):
             raise ValueError(f"sources={len(sources)}, pictures={len(d['pictures'])}")
         lay = cls(d["paper"], d["orientation"])
-        lay.pictures = [Picture(s, float(p["width_mm"]), _turned(p["turned"]), int(p["copies"]))
+        lay.pictures = [Picture(s, float(p["width_mm"]), _turned(p["turned"]), int(p["copies"]),
+                                bool(p.get("user_size", False)))
                         for s, p in zip(sources, d["pictures"])]
         lay.placements = [Placement(int(p["picture"]), float(p["x"]), float(p["y"]), int(p["page"]))
                           for p in d["placements"]]

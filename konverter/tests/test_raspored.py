@@ -182,15 +182,21 @@ def test_pack():
     assert [(p.x, p.y, p.page) for p in lay.placements] == [(5, 5, 0), (95, 5, 0), (5, 65, 0)]
     assert lay.page_count == 1 and lay.manually_moved is False
     assert close(lay.rect(2), (5, 65, 90, 120))
-    # slika šira od sigurne površine -> „cela“, na svojoj strani
+    # početna veličina šira od sigurne površine -> „cela“, na svojoj strani
     lay = PaperLayout.create([src(850, 550), src(400, 200), src(850, 550)])
     lay.set_width(0, 85)
-    lay.set_width(1, 208)
     lay.set_width(2, 85)
+    lay.pictures[1].width_mm = 208             # kao početna veličina: korisnik je nije zadao
     lay.pack()
     assert close(lay.pictures[1].size_mm, (200, 100))
     assert [(p.x, p.y, p.page) for p in lay.placements] == [(5, 5, 0), (5, 5, 1), (5, 5, 2)]
     assert lay.page_count == 3
+    # ista mera upisana rukom ostaje tačna: slaže se kao ostale, uz ivicu papira
+    lay.set_width(1, 208)
+    lay.pack()
+    assert close(lay.pictures[1].size_mm, (208, 104))
+    assert [(p.x, p.y, p.page) for p in lay.placements] == [(5, 5, 0), (2, 65, 0), (5, 174, 0)]
+    assert lay.page_count == 1 and not lay.overlaps() and all_on_paper(lay)
     # slika koja ne stane prelazi na stranu 1
     lay = PaperLayout.create([src(200, 300) for _ in range(3)])
     for i in range(3):
@@ -424,11 +430,11 @@ def test_set_paper_repacks():
     assert close(lay.page_size(), (279.4, 215.9))
     assert lay.manually_moved is False
     assert [(p.x, p.y, p.page) for p in lay.placements] == [(5, 5, 0), (95, 5, 0), (185, 5, 0)]
-    # mera veća od novog papira se smanji
+    # mera veća od novog papira se smanji na papir (ne na sigurnu površinu)
     lay = PaperLayout.create([src(400, 200)], "A4", LANDSCAPE)
     lay.set_width(0, 290)
     lay.set_paper("A4", PORTRAIT)
-    assert close(lay.pictures[0].size_mm, (200, 100)) and inside_paper(lay, 0)
+    assert close(lay.pictures[0].size_mm, (210, 105)) and inside_paper(lay, 0)
     try:
         lay.set_paper("A5", PORTRAIT)
     except ValueError:
@@ -461,13 +467,18 @@ def test_round_trip():
     back = PaperLayout.from_dict(d, sources)
     assert (back.paper, back.orientation, back.page_count, back.manually_moved) == \
         (lay.paper, lay.orientation, lay.page_count, lay.manually_moved)
-    assert [(p.source, p.width_mm, p.turned, p.copies) for p in back.pictures] == \
-        [(p.source, p.width_mm, p.turned, p.copies) for p in lay.pictures]
+    assert [(p.source, p.width_mm, p.turned, p.copies, p.user_size) for p in back.pictures] == \
+        [(p.source, p.width_mm, p.turned, p.copies, p.user_size) for p in lay.pictures]
+    assert [p.user_size for p in back.pictures] == [True, True]
+    assert PaperLayout.from_dict(lay.to_dict(), sources).pictures[0].user_size is True
     assert [p.turned for p in back.pictures] == [180, 90]
     # stari zapis sa bool: True = 90, False = 0
     old = json.loads(json.dumps(d))
     old["pictures"][0]["turned"], old["pictures"][1]["turned"] = False, True
     assert [p.turned for p in PaperLayout.from_dict(old, sources).pictures] == [0, 90]
+    for p in old["pictures"]:                  # zapis bez user_size: mera nije zadata rukom
+        del p["user_size"]
+    assert [p.user_size for p in PaperLayout.from_dict(old, sources).pictures] == [False, False]
     assert back.placements == lay.placements
     assert [back.rect(i) for i in range(len(back.placements))] == [lay.rect(i) for i in range(len(lay.placements))]
     try:
@@ -535,6 +546,63 @@ def test_apply_to_all():
         raise AssertionError("nepoznata mera")
 
 
+def test_user_size_survives_pack():
+    """Mera koju je korisnik zadao ostaje tačna (ograničena samo papirom) i kad je veća od sigurne površine;
+    „cela“ dobija samo slika na početnoj veličini."""
+    huge = src(4032, 3024, 72.0)                     # 1422 mm: počinje na „Cela strana“
+    lay = PaperLayout.create([huge])
+    assert close(lay.pictures[0].size_mm, (200, 150)) and lay.pictures[0].user_size is False
+    lay.pack()
+    assert close(lay.pictures[0].size_mm, (200, 150))
+    # upis 210 (i 297 -> papir je granica): ostaje posle „Složi ponovo“, na papiru
+    for typed in (210, 297):
+        lay.set_width(0, typed)
+        lay.pack()
+        assert close(lay.pictures[0].size_mm, (210, 157.5)), (typed, lay.pictures[0].size_mm)
+        assert lay.pictures[0].user_size and all_on_paper(lay)
+    # korak preko sigurne površine (strelica) i visina koja gura širinu preko 200
+    lay.set_width(0, 200)
+    lay.set_width(0, 200.5)
+    lay.pack()
+    assert close(lay.pictures[0].size_mm[0], 200.5)
+    lay.set_height(0, 150.5)
+    lay.pack()
+    assert close(lay.pictures[0].size_mm[1], 150.5) and lay.pictures[0].size_mm[0] > 200
+    # velika ručna mera + mala slika: obe na papiru, bez preklapanja
+    for n_small in (1, 3):
+        lay = PaperLayout.create([huge] + [src(100, 100, 96.0, name=f"m{k}.png") for k in range(n_small)])
+        lay.set_width(0, 210)
+        lay.set_copies(0, 2)
+        lay.pack()
+        assert close(lay.pictures[0].size_mm, (210, 157.5))
+        assert all_on_paper(lay) and not lay.overlaps(), [(p.x, p.y, p.page) for p in lay.placements]
+        lay.set_paper("A4", LANDSCAPE)        # papir: mera ostaje (staje na 297 × 210)
+        assert close(lay.pictures[0].size_mm, (210, 157.5)) and all_on_paper(lay) and not lay.overlaps()
+        lay.set_paper("A4", PORTRAIT)
+        assert close(lay.pictures[0].size_mm, (210, 157.5)) and all_on_paper(lay) and not lay.overlaps()
+    # visoka ručna mera (preko 287 mm visine)
+    lay = PaperLayout.create([src(300, 450, 10.0), src(100, 100, 96.0)])
+    lay.set_height(0, 297)
+    lay.pack()
+    assert close(lay.pictures[0].size_mm, (198, 297)) and all_on_paper(lay) and not lay.overlaps()
+    # brza mera i „Primeni na sve“ su ručne; zapamćena početna mera nije
+    lay = PaperLayout.create([huge, huge], preset="10x15")
+    assert [p.user_size for p in lay.pictures] == [False, False]
+    lay.apply_preset(0, "9x13")
+    assert [p.user_size for p in lay.pictures] == [True, False]
+    lay.set_width(0, 205)
+    lay.apply_to_all(0, None)
+    assert lay.pictures[1].user_size and close(lay.pictures[1].size_mm[0], 205)
+    lay.pack()
+    assert [round(p.size_mm[0], 6) for p in lay.pictures] == [205, 205] and all_on_paper(lay)
+    # okretanje ne menja oznaku: početna slika koja posle okretanja ne staje opet dobija „cela“
+    lay = PaperLayout.create([src(round(180 / 25.4 * 100), round(250 / 25.4 * 100), 100.0)])
+    assert not lay.pictures[0].user_size and close(lay.pictures[0].size_mm[0], 180, 0.2)
+    lay.turn(0)
+    lay.pack()
+    assert close(lay.pictures[0].size_mm[0], 200) and not lay.pictures[0].user_size
+
+
 def test_from_dict_clamps():
     """Zapamćen raspored za sliku koja je u međuvremenu promenjena (drugi odnos) ne izlazi sa papira."""
     wide = [src(400, 200, name="a.jpg")]
@@ -580,6 +648,7 @@ def main():
     test_round_trip()
     test_start_size()
     test_apply_to_all()
+    test_user_size_survives_pack()
     test_from_dict_clamps()
     print("OK")
 

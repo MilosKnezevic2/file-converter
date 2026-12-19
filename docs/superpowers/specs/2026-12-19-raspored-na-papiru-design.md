@@ -59,7 +59,7 @@ Danas aplikacija ne dopušta ništa od toga: slika se samo smanji i centrira, je
 - **Veličine:** A4 je 210 × 297 mm, Letter 215,9 × 279,4 mm. Položeno samo zamenjuje širinu i visinu.
 - **Sigurna ivica:** 5 mm. Pregled je crta isprekidano, jer većina štampača ne štampa bliže ivici.
 - **Ograničenje:** slika sme da pređe sigurnu ivicu, ali ne sme izaći sa papira.
-- **Promena papira:** sve slike se ponovo slože. Prethodni ručni položaji se gube, a pre toga se pita da li je to u redu, ako je nešto bilo pomereno rukom.
+- **Promena papira:** sve slike se ponovo slože. Prethodni ručni položaji se gube, a pre toga se pita da li je to u redu, ako je nešto bilo pomereno rukom. Mere slika ostaju tačne; smanjuje se samo mera veća od novog papira, a slika na „Cela strana“ prati novi papir.
 
 ### Veličina slike
 - Širina i visina se upisuju u mm, sa korakom 0,5 mm, u rasponu od 5 mm do mere papira.
@@ -95,7 +95,8 @@ Danas aplikacija ne dopušta ništa od toga: slika se samo smanji i centrira, je
 ### Slaganje („Složi ponovo“ i početni raspored)
 - Slike i kopije idu redom iz liste: sleva nadesno, pa red po red odozgo, od gornjeg levog ugla sigurne ivice, sa razmakom od 5 mm (police: visina reda je najviša slika u redu).
 - Kada slika ne stane na stranu, prelazi na novu stranu.
-- Slika veća od sigurne površine papira smanjuje se na „Cela strana“ i stavlja na svoju stranu.
+- Slika čija je **početna veličina** (korisnik je nije zadao) veća od sigurne površine papira smanjuje se na „Cela strana“ i stavlja na svoju stranu.
+- Mera koju je korisnik zadao (upis, strelice, brza mera, „Primeni na sve“) ostaje tačno takva, ograničena samo merom papira, i posle „Složi ponovo“, promene papira i ponovnog slaganja. Ako je veća od sigurne površine, slika se slaže kao ostale, a zatim pomera do ivice papira tako da ostane na papiru; ne preklapa druge slike, a na novu stranu ide samo ako ne stane.
 - Posle promene mere (i „Primeni na sve“), okretanja ili broja kopija raspored se ponovo složi, kao pri promeni papira, ali samo ako ništa nije pomereno rukom; inače ručni položaji ostaju.
 
 ### Pomeranje
@@ -161,6 +162,7 @@ Danas aplikacija ne dopušta ništa od toga: slika se samo smanji i centrira, je
 - **Veličine se čuvaju kao realni brojevi.** Korak 0,5 mm važi samo za polje za unos, a zaokruživanje položaja na 1 mm ne menja odnos stranica.
 - **„Prvi slobodan prostor“ za nove kopije.** Traži se prazno mesto na stranama redom, uz razmak od 5 mm. Ako mesta nema, primenjuje se pravilo polica na novoj strani.
 - **Veoma izdužena slika.** Kad slika ne može da poštuje i najmanju meru od 5 mm i meru papira, primenjuje se granica koja prva važi (papir ima prednost).
+- **Ručna mera se pamti po slici** (`Picture.user_size`). Postavljaju je upis, strelice, brza mera i „Primeni na sve“; početna veličina, zapamćena brza mera i „Cela strana“ koja prati papir ili okretanje je ne postavljaju, a okretanje je ne menja. Slaganje smanjuje na „Cela strana“ samo sliku bez ručne mere.
 - **Raspored ima prednost nad opcijama iz glavnog prozora.** Kad se PDF pravi iz rasporeda, „Veličina slike / A4 / Letter“ iz glavnog prozora se ne koristi.
 
 ## Ostavljeno graditelju
