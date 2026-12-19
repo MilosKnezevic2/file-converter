@@ -149,6 +149,7 @@ def _frames(img, data: bytes):
     for i in range(count):
         if count > 1:
             img.seek(i)
+            orientation = img.getexif().get(0x0112, 1)     # svaka strana TIFF-a ima svoju orijentaciju
         im = ImageOps.exif_transpose(img) if orientation not in (1, None) else img
         im = _flatten(im)
         lossy = fmt in _LOSSY or (fmt == "TIFF" and img.info.get("compression") == "jpeg")
@@ -244,6 +245,46 @@ def images_to_pdf(files, dst, page: str = PAGE_FIT, orientation: str = ORIENT_AU
 
 # ---------------------------------------------------------------- raspored na papiru
 
+def _png_meta_after_pixels(fh) -> bool:
+    """Da li PNG ima metapodatke (EXIF, XMP) iza piksela: Pillow ih vidi tek kad dekodira celu sliku.
+    Čitaju se samo zaglavlja delova (chunk), pikseli se preskaču."""
+    fh.seek(8)
+    pixels = False
+    while True:
+        head = fh.read(8)
+        if len(head) < 8:
+            return False
+        n, kind = int.from_bytes(head[:4], "big"), head[4:]
+        if kind == b"IDAT":
+            pixels = True
+        elif kind == b"IEND":
+            return False
+        elif pixels and kind in (b"eXIf", b"tEXt", b"iTXt", b"zTXt"):
+            return True
+        fh.seek(n + 4, 1)
+
+
+def _shown_size(img, fmt: str, fh) -> tuple[int, int]:
+    """Mera trenutne strane kako se vidi (posle EXIF okretanja), bez dekodiranja piksela; isto što daje _frames."""
+    from PIL import Image
+
+    if fmt == "TIFF":
+        # Novije verzije Pillow-a za TIFF već prijavljuju okrenutu meru, starije ne: zato mera iz zaglavlja strane
+        tags = img.tag_v2
+        w, h = tags.get(256), tags.get(257)
+        if not (isinstance(w, int) and isinstance(h, int)):
+            w, h = img.size
+        orientation = tags.get(0x0112, 1)
+    else:
+        w, h = img.size
+        if fmt == "PNG" and not _png_meta_after_pixels(fh):
+            exif = Image.Image.getexif(img)    # PNG-ov getexif bi dekodirao celu sliku; ovde je sve već pročitano
+        else:
+            exif = img.getexif()
+        orientation = exif.get(0x0112, 1)
+    return (h, w) if orientation in (5, 6, 7, 8) else (w, h)
+
+
 def probe(files) -> list:
     """Mere slika bez dekodiranja piksela: jedan paper_layout.Source po slici (TIFF po strani, GIF prvi kadar).
     Mere su posle EXIF okretanja, kao u images_to_pdf."""
@@ -259,13 +300,12 @@ def probe(files) -> list:
             with open(_long(path), "rb") as fh:
                 img = Image.open(fh)     # lazy: čita samo zaglavlje
                 try:
-                    swap = img.getexif().get(0x0112, 1) in (5, 6, 7, 8)
-                    count = getattr(img, "n_frames", 1) if (img.format or "").upper() == "TIFF" else 1
+                    fmt = (img.format or "").upper()
+                    count = getattr(img, "n_frames", 1) if fmt == "TIFF" else 1
                     for i in range(count):
                         if count > 1:
                             img.seek(i)
-                        w, h = img.size
-                        out.append(Source(path, i, *((h, w) if swap else (w, h)), _dpi(img)))
+                        out.append(Source(path, i, *_shown_size(img, fmt, fh), _dpi(img)))
                 finally:
                     img.close()
         except ConversionError:

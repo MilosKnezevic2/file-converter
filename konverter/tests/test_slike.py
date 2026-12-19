@@ -267,6 +267,52 @@ def same_rect(a, b, tol=0.1):
     return all(abs(x - y) < tol for x, y in zip(a, b))
 
 
+def make_tiff(path: Path, pages) -> Path:
+    """TIFF sa stranama [(slika, EXIF orijentacija)]; svaka strana ima svoju orijentaciju."""
+    from PIL import TiffImagePlugin
+
+    with open(path, "w+b") as fh:
+        tf = TiffImagePlugin.AppendingTiffWriter(fh)
+        for im, o in pages:
+            info = TiffImagePlugin.ImageFileDirectory_v2()
+            info[0x0112] = o
+            im.save(tf, "TIFF", tiffinfo=info)
+            tf.newFrame()
+        del tf          # završava fajl dok je još otvoren (kao Pillow-ov save_all)
+    return path
+
+
+def oriented_tiffs(d: Path) -> dict[str, Path]:
+    """Sačuvano 300 × 200 (levo crveno, desno plavo): orijentacija 6 -> 200 × 300 crveno gore, 8 -> crveno dole."""
+    im = Image.new("RGB", (300, 200), (0, 0, 255))
+    im.paste((255, 0, 0), (0, 0, 150, 200))
+    return {"t6": make_tiff(d / "o6.tif", [(im, 6)]),
+            "t8": make_tiff(d / "o8.tif", [(im, 8)]),
+            "mix": make_tiff(d / "mesano.tif", [(im, 6), (im, 1), (im, 8)]),
+            "mix1": make_tiff(d / "mesano1.tif", [(im, 1), (im, 6)])}
+
+
+def png_exif_after_pixels(data: bytes) -> bytes:
+    """Isti PNG, ali je eXIf deo premešten iza piksela (pred IEND), kao kod nekih programa."""
+    pos, chunks = 8, []
+    while pos < len(data):
+        n = int.from_bytes(data[pos:pos + 4], "big")
+        chunks.append(data[pos:pos + 12 + n])
+        pos += 12 + n
+    exif = [c for c in chunks if c[4:8] == b"eXIf"]
+    rest = [c for c in chunks if c[4:8] != b"eXIf"]
+    assert len(exif) == 1 and rest[-1][4:8] == b"IEND"
+    return data[:8] + b"".join(rest[:-1] + exif + rest[-1:])
+
+
+def frame_sizes(path: Path):
+    img, data = images._open_image(path)
+    try:
+        return [(w, h) for _p, w, h, _dpi, _rot in images._frames(img, data)]
+    finally:
+        img.close()
+
+
 def test_probe(d: Path, f: dict[str, Path]):
     r = images.probe([f["rot6"]])
     assert len(r) == 1 and (r[0].px_w, r[0].px_h, r[0].frame) == (200, 400, 0) and abs(r[0].dpi - 72) < 1e-6, r
@@ -277,6 +323,33 @@ def test_probe(d: Path, f: dict[str, Path]):
     assert images.probe([f["foto"]])[0].dpi == images.DEFAULT_DPI
     assert images.probe([]) == []
     raises(lambda: images.probe([f["foto"], f["bad"]]), "pokvareno.png")
+    # PNG: mere bez dekodiranja piksela (Pillow-ov getexif za PNG učita celu sliku); EXIF ispred i iza piksela
+    png6 = d / "png6.png"
+    ex = Image.Exif()
+    ex[0x0112] = 6
+    Image.new("RGB", (300, 200), "red").save(png6, exif=ex)
+    png6_late = d / "png6_kasno.png"
+    png6_late.write_bytes(png_exif_after_pixels(png6.read_bytes()))
+    from PIL import PngImagePlugin
+
+    loads = []
+    real_load = PngImagePlugin.PngImageFile.load
+    PngImagePlugin.PngImageFile.load = lambda self: (loads.append(self), real_load(self))[1]
+    try:
+        got = [(s.px_w, s.px_h) for s in images.probe([f["png"], png6])]
+        assert not loads, "probe ne sme da dekodira PNG"
+        got += [(s.px_w, s.px_h) for s in images.probe([png6_late])]
+    finally:
+        PngImagePlugin.PngImageFile.load = real_load
+    assert got == [(300, 200), (200, 300), (200, 300)], got
+    assert got[1:] == frame_sizes(png6) + frame_sizes(png6_late)
+    # TIFF sa EXIF orijentacijom 5–8: mera je ono što se vidi, po strani, ista kao u PDF-u (_frames)
+    tif = oriented_tiffs(d)
+    want = {"t6": [(200, 300)], "t8": [(200, 300)], "mix": [(200, 300), (300, 200), (200, 300)],
+            "mix1": [(300, 200), (200, 300)]}
+    for k, sizes in want.items():
+        got = [(s.px_w, s.px_h) for s in images.probe([tif[k]])]
+        assert got == sizes == frame_sizes(tif[k]), (k, got, sizes, frame_sizes(tif[k]))
 
 
 def test_layout_pdf_exact(d: Path, f: dict[str, Path]):
@@ -374,6 +447,34 @@ def test_layout_pdf_orientation(d: Path, f: dict[str, Path]):
     with pymupdf.open(out) as doc:
         for i, c in enumerate(((255, 0, 0), (0, 255, 0), BLUE)):
             assert near(sample(doc[lay.placements[i].page], lay.rect(i), .5, .5), c), i
+
+    # TIFF sa EXIF orijentacijom 6 i 8 (jedna strana i mešano po stranama): odnos stranica i smer kao na ekranu
+    tif = oriented_tiffs(d)
+    lay = pl.PaperLayout.create(images.probe([tif["t6"], tif["t8"], tif["mix"]]), "A4", pl.PORTRAIT)
+    for i in range(len(lay.pictures)):
+        lay.set_width(i, 40)
+    lay.pack()
+    out = images.layout_to_pdf(lay, d / "tif_okret.pdf")
+    red_top = [True, False, True, None, False]           # t6, t8, mix 6/1/8; mix strana 2 (1) je položena
+    with pymupdf.open(out) as doc:
+        assert doc.page_count == lay.used_page_count()
+        for i, pl_ in enumerate(lay.placements):
+            r = lay.rect(i)
+            w, h = r[2] - r[0], r[3] - r[1]
+            want_ratio = 300 / 200 if red_top[i] is not None else 200 / 300
+            assert abs(h / w - want_ratio) < 1e-6, (i, w, h)
+            got = [rect_mm(info["bbox"]) for info in doc[pl_.page].get_image_info()]
+            assert any(same_rect(r, g) for g in got), (i, r, got)
+            box = next(g for g in got if same_rect(r, g))
+            pix_ratio = (box[3] - box[1]) / (box[2] - box[0])
+            assert abs(pix_ratio - want_ratio) < 0.01, (i, pix_ratio)
+            pg = doc[pl_.page]
+            if red_top[i] is None:                          # bez okretanja: levo crveno, desno plavo
+                assert near(sample(pg, r, .2, .5), RED) and near(sample(pg, r, .8, .5), BLUE), i
+            else:
+                top, bottom = sample(pg, r, .5, .2), sample(pg, r, .5, .8)
+                assert near(top, RED if red_top[i] else BLUE) and near(bottom, BLUE if red_top[i] else RED), \
+                    (i, top, bottom)
 
     # prazna strana u sredini se upisuje, prazna na kraju ne
     lay = pl.PaperLayout.create(images.probe([f["bmp"]]), "A4", pl.PORTRAIT)
