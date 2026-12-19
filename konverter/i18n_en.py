@@ -1047,4 +1047,6 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     "10×15": "10×15",
     "13×18": "13×18",
     "Rasporedi na papiru…": "Arrange on paper…",
+    "Lista fajlova se promenila dok je prozor bio otvoren. Otvori „Rasporedi na papiru…“ ponovo.": "The file list changed while the window was open. Open “Arrange on paper…” again.",
+    "PDF po rasporedu pravi se čim se završi konverzija koja je u toku.": "The PDF from the layout will be created as soon as the current conversion finishes.",
 }

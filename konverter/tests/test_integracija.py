@@ -98,17 +98,29 @@ def check_layout_pdf(path: Path, lay):
 
 
 def raspored(root, app, src: Path, app_mod):
-    """Dugme „Rasporedi na papiru…“ i konverzija sa rasporedom (layout_dialog.arrange je zamenjen)."""
+    """Dugme „Rasporedi na papiru…“ i konverzija sa rasporedom (layout_dialog.arrange je zamenjen pa vraćen)."""
+    import layout_dialog
+
+    real = layout_dialog.arrange
+    try:
+        _raspored(root, app, src, app_mod)
+    finally:
+        layout_dialog.arrange = real
+
+
+def _raspored(root, app, src: Path, app_mod):
     import history
     import layout_dialog
     import paper_layout as pl
     import pymupdf
 
     calls = []
-    choice = {"orientation": pl.LANDSCAPE, "preset": "vizitkarta", "copies": 1, "cancel": False}
+    choice = {"orientation": pl.LANDSCAPE, "preset": "vizitkarta", "copies": 1, "cancel": False, "during": None}
 
     def fake_arrange(parent, sources, saved=None, settings=None):
         calls.append(([(Path(s.path).name, s.frame) for s in sources], saved))
+        if choice["during"]:   # prozor je modalan, ali događaji (praćenje, Explorer) i dalje stižu
+            choice["during"]()
         if choice["cancel"]:
             return None
         lay = pl.PaperLayout.create(sources, "A4", choice["orientation"], choice["preset"])
@@ -175,6 +187,48 @@ def raspored(root, app, src: Path, app_mod):
     with pymupdf.open(s1.result) as d:
         assert abs(d[0].rect.width - 595.28) < 0.1 and abs(d[0].rect.height - 841.89) < 0.1, d[0].rect
 
+    # c2) dok je prozor otvoren krene serija iz praćenja fascikli: „Napravi PDF“ čeka da se ona završi,
+    #     a dve serije nikad ne rade istovremeno
+    active, peak, started = [0], [0], []
+    real_run = app._run_batch
+
+    def tracked(*a, **kw):
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+        try:
+            return real_run(*a, **kw)
+        finally:
+            active[0] -= 1
+
+    def watched_starts():
+        app._add_watched(src / "a.pdf", "xlsx", TMP / "izlaz_r")
+        app._start_watched()
+        started.append(app.worker)
+
+    app._run_batch = tracked
+    choice["during"] = watched_starts
+    before = s1.result
+    try:
+        app._arrange_images()
+        assert len(started) == 1 and started[0] is not None and app.worker is started[0], \
+            "raspored ne sme da pokrene drugu seriju dok jedna traje"
+        assert app.layout_pending is not None and s1.status == "done" and s1.result == before, s1
+        assert "čim se završi" in app.status.cget("text") or "as soon as" in app.status.cget("text")
+        end = time.monotonic() + 120
+        while app.worker is not None or app.layout_pending is not None or s1.result == before:
+            assert time.monotonic() < end, "odložen raspored nije pokrenut"
+            root.update()
+            time.sleep(0.02)
+        wait(root, app)
+    finally:
+        del app._run_batch
+        choice["during"] = None
+    assert peak[0] == 1, f"istovremeno je radilo {peak[0]} serija"
+    w = next(i for i in app.items if i.watch_target)
+    assert w.status == "done" and w.result.parent == TMP / "izlaz_r", w
+    assert s1.status == s2.status == "done" and s1.result == s2.result != before, (s1, s2)
+    check_layout_pdf(s1.result, app.img_layout[1])
+
     # d) „Otkaži“ u prozoru: ništa se ne pokreće i zapamćen raspored ostaje
     kept = app.img_layout
     choice["cancel"] = True
@@ -191,6 +245,18 @@ def raspored(root, app, src: Path, app_mod):
     assert app.img_layout is not None
     app._clear()
     assert app.img_layout is None, "Očisti listu briše zapamćen raspored"
+
+    # e2) lista se promeni dok je prozor otvoren (fajl iz Explorera): ništa ne kreće, raspored se ne pamti
+    make_png(src / "s3.png", "green")
+    app._add_paths([str(src / "s1.png")])
+    choice["during"] = lambda: app._add_paths([str(src / "s3.png")])
+    try:
+        app._arrange_images()
+    finally:
+        choice["during"] = None
+    assert app.worker is None and app.img_layout is None and app.layout_pending is None
+    assert "promenila" in app.status.cget("text") or "changed" in app.status.cget("text"), app.status.cget("text")
+    assert [i.status for i in app.items] == ["waiting", "waiting"], [(i.path.name, i.status) for i in app.items]
 
     # f) neispravna slika: greška kao i druge greške u prozoru, prozor se ne otvara, ništa ne kreće
     (src / "los.png").write_bytes(b"ovo nije slika")
@@ -224,6 +290,27 @@ def raspored(root, app, src: Path, app_mod):
         (info,) = pg.get_image_info()
         assert max(abs(a - b) for a, b in zip(info["bbox"], pg.rect)) < 0.5, (info["bbox"], pg.rect)
         assert abs(pg.rect.width / pg.rect.height - 4 / 3) < 0.01, pg.rect
+
+    # g2) dve slike, „Spoji“ uključeno i zapamćen raspored za obe: Konvertuj daje strane veličine slika
+    ui_common.save_settings({**ui_common.load_settings(), "slike_merge": True})
+    app._add_paths([str(src / "s2.png")])
+    app._arrange_images()
+    wait(root, app)
+    assert app.img_layout and len(app.img_layout[0]) == 2, app.img_layout
+    s2 = item(app, "s2.png")
+    for i in (s1, s2):
+        i.status = "waiting"
+    app._start_or_cancel()
+    wait(root, app)
+    assert s1.status == s2.status == "done" and s1.result == s2.result, (s1, s2)
+    assert "spojeno 2 slik" in s1.result.name, s1.result
+    with pymupdf.open(s1.result) as d:
+        assert d.page_count == 2, d.page_count
+        for pg in d:
+            assert abs(pg.rect.width - 841.89) > 1 and abs(pg.rect.width - 595.28) > 1, pg.rect
+            (info,) = pg.get_image_info()
+            assert max(abs(a - b) for a, b in zip(info["bbox"], pg.rect)) < 0.5, (info["bbox"], pg.rect)
+            assert abs(pg.rect.width / pg.rect.height - 4 / 3) < 0.01, pg.rect
 
 
 def main():

@@ -178,6 +178,7 @@ class App:
         self.img_merge = tk.BooleanVar(value=bool(s.get("slike_merge", True)))
         # „Rasporedi na papiru…“: (putanje slika redom, raspored); briše se kad se lista promeni
         self.img_layout: tuple[tuple[str, ...], object] | None = None
+        self.layout_pending: tuple[list[Item], object] | None = None   # „Napravi PDF“ dok je trajala druga serija
         self.out_mode = tk.StringVar(value=s.get("out_mode", "same"))
         self.out_dir = s.get("out_dir", str(Path.home() / "Documents"))
         self.lang_choice = i18n.choice_from(s)
@@ -1238,7 +1239,7 @@ class App:
 
     def _arrange_images(self):
         """„Rasporedi na papiru…“: prozor sa rasporedom, pa „Napravi PDF“ konvertuje samo te slike."""
-        if self._busy():
+        if self.worker is not None:
             return
         todo = self._layout_items()
         if not todo:
@@ -1256,7 +1257,29 @@ class App:
         layout = layout_dialog.arrange(self.root, sources, saved=saved)
         if layout is None:
             return
+        # Prozor je modalan, ali događaji i dalje stižu (praćenje fascikli, fajlovi iz Explorera):
+        # lista je mogla da se promeni, a mogla je i da krene druga konverzija.
+        if not self._same_items(todo):
+            self.status.configure(text=t("Lista fajlova se promenila dok je prozor bio otvoren. "
+                                         "Otvori „Rasporedi na papiru…“ ponovo."))
+            return
         self.img_layout = (key, layout)
+        if self.worker is not None:
+            self.layout_pending = (todo, layout)
+            self.status.configure(text=t("PDF po rasporedu pravi se čim se završi konverzija koja je u toku."))
+            return
+        self._start(todo, layout=layout)
+
+    def _same_items(self, todo: list[Item]) -> bool:
+        return [id(i) for i in self._layout_items()] == [id(i) for i in todo]
+
+    def _start_pending_layout(self, todo: list[Item], layout):
+        """Odložen „Napravi PDF“ posle serije koja je tada trajala; ne važi ako se lista u međuvremenu promenila."""
+        if not self._same_items(todo) or not self.img_layout or self.img_layout[1] is not layout:
+            return
+        if self.worker is not None:   # u međuvremenu je krenula druga serija: opet posle nje
+            self.layout_pending = (todo, layout)
+            return
         self._start(todo, layout=layout)
 
     def _start(self, todo: list[Item], settings: dict | None = None, layout=None):
@@ -1564,13 +1587,17 @@ class App:
                 oo.after_batch(self.batch_results, self.out_opts)
             except OSError:
                 log.exception("Otvaranje rezultata nije uspelo")
+        pending, self.layout_pending = self.layout_pending, None
+        if pending and not self.cancel:   # „Napravi PDF“ iz rasporeda, kliknut dok je serija trajala
+            self.root.after(200, lambda: self._start_pending_layout(*pending))
         if self.autostart_pending:
             self.autostart_pending = False
             if not self.cancel:
                 self.root.after(200, self._autostart)
         if any(i.watch_target and i.status == "waiting" for i in self.items):
             self.root.after(500, self._start_watched)   # stigli iz praćenja dok je serija trajala
-        elif not self.cancel and not self.self_test and not self.background and not self.autostart_pending:
+        elif (not self.cancel and not self.self_test and not self.background and not self.autostart_pending
+              and not pending):
             self.root.after(400, lambda: self._ask_new_conversion(done, len(errors)))
 
     def _ask_new_conversion(self, done: int, errors: int):
