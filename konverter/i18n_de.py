@@ -797,6 +797,7 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     'Po meri': 'Benutzerdefiniert',
     'Kopije:': 'Kopien:',
     'Okreni 90°': '90° drehen',
+    'Primeni na sve': 'Auf alle anwenden',
     'uvećano, može biti mutno': 'vergrößert, kann unscharf sein',
     'Dodaj stranu': 'Seite hinzufügen',
     'Za tačnu veličinu štampaj na 100 % (isključi ‘Prilagodi papiru’).': 'Für die genaue Größe mit 100 % drucken („An Papier anpassen“ ausschalten).',

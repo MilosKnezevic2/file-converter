@@ -221,10 +221,10 @@ def test_size_fields_and_preset(root, a, b, small):
         row.h_var.set("27,5")                       # i decimalni zarez
         row.h_entry.event_generate("<FocusOut>")
         assert close(lay.pictures[0].size_mm, (42.5, 27.5)), lay.pictures[0].size_mm
-        assert row.w_var.get() == "42.5", row.w_var.get()
+        assert row.w_var.get() == "42,5", row.w_var.get()
         row.w_var.set("nije broj")
         enter(root, row.w_entry)
-        assert close(lay.pictures[0].size_mm, (42.5, 27.5)) and row.w_var.get() == "42.5"
+        assert close(lay.pictures[0].size_mm, (42.5, 27.5)) and row.w_var.get() == "42,5"
 
         # Brza mera „Vizitkarta“ za sliku 4:3 (b): uklapa se cela u 85 × 55
         rb = dlg.rows[1]
@@ -242,8 +242,11 @@ def test_size_fields_and_preset(root, a, b, small):
         assert lay.pictures[1].turned == 90
         assert close(lay.pictures[1].size_mm[0], h_before), lay.pictures[1].size_mm
 
-        # Uvećanje: mala slika na „Cela strana“ ima napomenu, velika slika na vizitkarti nema
+        # Mala slika počinje u prirodnoj veličini (bez napomene); na „Cela strana“ je uvećana i ima napomenu,
+        # a velika slika na vizitkarti nema
         rs = dlg.rows[2]
+        assert close(lay.pictures[2].size_mm, lay.pictures[2].source.natural_mm) and not rs.warn.winfo_manager()
+        choose(rs, "Cela strana")
         assert lay.pictures[2].enlarged
         assert rs.warn.winfo_manager() and "uvećano" in rs.warn.cget("text"), rs.warn.cget("text")
         assert not dlg.rows[1].warn.winfo_manager()
@@ -533,6 +536,160 @@ def test_all_languages(root, a, b, small):
         i18n.set_language("sr")
 
 
+def choose(row, name):
+    row.preset.set(t(name))
+    row.preset.event_generate("<<ComboboxSelected>>")
+
+
+def spots(lay):
+    """(slika, x, y, strana) po položaju; mm zaokruženi na 1e-6 da poređenje ne zavisi od zaokruživanja."""
+    return [(p.picture, round(p.x, 6), round(p.y, 6), p.page) for p in lay.placements]
+
+
+def test_reflow(root, a):
+    """Promena mere, okretanja ili kopija ponovo slaže raspored, ako ništa nije pomereno rukom."""
+    from paper_layout import PaperLayout
+
+    f1 = make_png("foto1.png", 1200, 900, "blue", dpi=72)      # 4:3, 423 mm -> počinje na „Cela strana“
+    f2 = make_png("foto2.png", 1200, 900, "green", dpi=72)
+    dlg = new_dialog(root, [f1, f2], settings={})
+    lay = dlg.layout
+    try:
+        assert [p.page for p in lay.placements] == [0, 1] and lay.page_count == 2, spots(lay)
+        for row in dlg.rows:
+            choose(row, "10×15")
+        assert close(lay.pictures[0].size_mm, (400 / 3, 100)), lay.pictures[0].size_mm
+        assert lay.page_count == 1 and lay.used_page_count() == 1, spots(lay)
+        assert spots(lay) == [(0, 5, 5, 0), (1, 5, 110, 0)], spots(lay)     # police: jedna ispod druge
+        assert not lay.overlaps() and dlg.info.cget("text").endswith("od 1"), dlg.info.cget("text")
+        # kopije: ponovo složeno kao „Složi ponovo“
+        dlg.rows[1].copies_var.set("2")
+        enter(root, dlg.rows[1].copies_entry)
+        want = PaperLayout.from_dict(lay.to_dict(), [p.source for p in lay.pictures])
+        want.pack()
+        assert spots(lay) == spots(want), (spots(lay), spots(want))
+        # Delete (prva kopija slike 1): rupa se popuni, kao „Složi ponovo“
+        dlg.select(next(i for i, p in enumerate(lay.placements) if p.picture == 1))
+        dlg.delete_selected()
+        assert lay.pictures[1].copies == 1 and dlg.selected_picture() == 1
+        assert spots(lay) == [(0, 5, 5, 0), (1, 5, 110, 0)], spots(lay)
+        # „Okreni 90°“ i upis mere takođe
+        dlg.rows[0].btn_turn.command()
+        want = PaperLayout.from_dict(lay.to_dict(), [p.source for p in lay.pictures])
+        want.pack()
+        assert spots(lay) == spots(want)
+        dlg.rows[0].w_var.set("50")
+        enter(root, dlg.rows[0].w_entry)
+        want = PaperLayout.from_dict(lay.to_dict(), [p.source for p in lay.pictures])
+        want.pack()
+        assert spots(lay) == spots(want) and not lay.manually_moved
+    finally:
+        dlg.cancel()
+
+    # dve vizitkarte (počinju na „Cela strana“, jedna ispod druge) -> „Vizitkarta“: jedna pored druge
+    a2 = make_png("vizitkarta2.png", 850, 550, "blue")
+    dlg = new_dialog(root, [a, a2], settings={})
+    lay = dlg.layout
+    try:
+        assert lay.placements[0].y != lay.placements[1].y
+        for row in dlg.rows:
+            choose(row, "Vizitkarta")
+        assert spots(lay) == [(0, 5, 5, 0), (1, 95, 5, 0)], spots(lay)
+
+        # posle ručnog pomeranja promena mere NE slaže ponovo
+        drag(dlg, center(dlg, 1), (0, 100))
+        assert lay.manually_moved
+        before = spots(lay)
+        choose(dlg.rows[0], "Pasoš")
+        dlg.rows[1].w_var.set("60")
+        enter(root, dlg.rows[1].w_entry)
+        dlg.rows[0].btn_turn.command()
+        dlg.rows[0].copies_var.set("2")
+        enter(root, dlg.rows[0].copies_entry)
+        mine = [s for s in spots(lay) if s[0] == 0]
+        assert len(mine) == 2 and mine[0] == before[0], (before, spots(lay))
+        assert [s for s in spots(lay) if s[0] == 1] == [before[1]], (before, spots(lay))
+        assert lay.manually_moved
+    finally:
+        dlg.cancel()
+
+
+def test_apply_to_all(root, a):
+    a2 = make_png("vizitkarta2.png", 850, 550, "blue")
+    tall = make_png("uspravna.png", 550, 850, "green")
+    dlg = new_dialog(root, [a, a2, tall], settings={})
+    lay = dlg.layout
+    try:
+        r0 = dlg.rows[0]
+        assert r0.btn_all.cget("text") == t("Primeni na sve")
+        choose(r0, "Vizitkarta")
+        r0.btn_all.command()
+        assert close(lay.pictures[1].size_mm, (85, 55)) and close(lay.pictures[2].size_mm, (55, 85))
+        assert [dlg.rows[i].preset.get() for i in range(3)] == [t("Vizitkarta")] * 3
+        assert spots(lay) == [(0, 5, 5, 0), (1, 95, 5, 0), (2, 5, 65, 0)], spots(lay)   # ponovo složeno
+        assert dlg._last_preset == "vizitkarta"
+        # tačna mera po meri: isti okvir, svaka slika zadržava svoj odnos
+        r0.w_var.set("60")
+        enter(root, r0.w_entry)
+        r0.btn_all.command()
+        h = 60 * 55 / 85
+        assert close(lay.pictures[1].size_mm, (60, h)) and close(lay.pictures[2].size_mm, (h, 60))
+        assert dlg.rows[1].preset.get() == t("Po meri")
+        # posle ručnog pomeranja: mere se primene, položaji ostaju
+        drag(dlg, center(dlg, 2), (0, 80))
+        before = spots(lay)
+        choose(dlg.rows[2], "Pasoš")
+        dlg.rows[2].btn_all.command()
+        assert close(lay.pictures[0].size_mm, (45, 45 * 55 / 85)) and close(lay.pictures[2].size_mm, (45 * 55 / 85, 45))
+        assert spots(lay) == before, (before, spots(lay))
+    finally:
+        dlg.cancel()
+
+
+def test_turn_whole_page(root):
+    """„Okreni 90°“ slike na „Cela strana“ ostaje „Cela strana“ (sada uspravno)."""
+    f1 = make_png("foto1.png", 1200, 900, "blue", dpi=72)
+    dlg = new_dialog(root, [f1], settings={})
+    lay = dlg.layout
+    try:
+        assert dlg._preset_of(0) == "cela" and close(lay.pictures[0].size_mm, (200, 150))
+        dlg.rows[0].btn_turn.command()
+        assert lay.pictures[0].turned == 90
+        assert close(lay.pictures[0].size_mm, (200, 800 / 3)), lay.pictures[0].size_mm
+        assert dlg._preset_of(0) == "cela" and dlg.rows[0].preset.get() == t("Cela strana")
+    finally:
+        dlg.cancel()
+
+
+def test_decimal_comma(root, b):
+    """Polja mera: decimalni zarez u srpskom, nemačkom i španskom, tačka u engleskom; strelice rade i sa zarezom."""
+    try:
+        for lang, sep in (("sr", ","), ("de", ","), ("es", ","), ("en", ".")):
+            i18n.set_language(lang)
+            dlg = new_dialog(root, [b], settings={})
+            try:
+                row = dlg.rows[0]
+                row.w_var.set("42.5")
+                enter(root, row.w_entry)
+                assert row.w_var.get() == f"42{sep}5", (lang, row.w_var.get())
+                assert row.h_var.get() == f"31{sep}9", (lang, row.h_var.get())   # 31,875 -> 31,9
+                row.w_entry.invoke("buttonup")
+                assert close(dlg.layout.pictures[0].size_mm[0], 43), (lang, dlg.layout.pictures[0].size_mm)
+                assert row.w_var.get() == "43", (lang, row.w_var.get())
+                row.w_entry.invoke("buttondown")
+                row.w_entry.invoke("buttondown")
+                assert close(dlg.layout.pictures[0].size_mm[0], 42), (lang, dlg.layout.pictures[0].size_mm)
+                row.h_var.set(f"30{sep}5")                     # otkucano, nepotvrđeno, pa strelica
+                row.h_entry.invoke("buttonup")
+                assert close(dlg.layout.pictures[0].size_mm[1], 31), (lang, dlg.layout.pictures[0].size_mm)
+                assert row.h_var.get() == "31"
+            finally:
+                dlg.cancel()
+            assert not row.w_var.trace_info() and not row.h_var.trace_info(), "zatvaranje uklanja praćenje polja"
+    finally:
+        i18n.set_language("sr")
+
+
 def main():
     shutil.rmtree(TMP, ignore_errors=True)
     TMP.mkdir(parents=True)
@@ -555,6 +712,10 @@ def main():
         test_selection_follows_copies(root, a, b)
         test_paper_colors_dark(root, a, b)
         test_all_languages(root, a, b, small)
+        test_reflow(root, a)
+        test_apply_to_all(root, a)
+        test_turn_whole_page(root)
+        test_decimal_comma(root, b)
     finally:
         root.destroy()
         shutil.rmtree(TMP, ignore_errors=True)

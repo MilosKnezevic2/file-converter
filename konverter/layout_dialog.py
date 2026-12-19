@@ -18,6 +18,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
 
+import i18n
 import paper_layout as pl
 import ui_common as ui
 from applog import log
@@ -36,6 +37,7 @@ PAPER = "#FFFFFF"       # papir je beo i u tamnoj temi
 ON_PAPER = {"accent": "#3157D5", "err": "#C62F2F", "muted": "#6B7385", "safe": "#878FA0",
             "outline": "#CBD2DF", "tile": "#EEF1F6", "control": "#9AA3B5"}
 DRAG_START = 3          # pikseli pre nego što klik postane prevlačenje
+SIZE_STEP = 0.5         # strelice u poljima mera, mm
 
 _FALLBACK = {"canvas": "#E8EBF1", "shadow": "#D2D8E3", "outline": "#CBD2DF", "dash": "#B8C2D8",
              "tile": "#EEF1F6", "trough": "#E3E7F0", "control": "#9AA3B5"}
@@ -46,8 +48,10 @@ def _c(key: str) -> str:
 
 
 def _fmt(v: float) -> str:
+    """Mera za polje: jedna decimala (bez ,0); decimalni zarez osim na engleskom."""
     s = f"{v:.1f}"
-    return s[:-2] if s.endswith(".0") else s
+    s = s[:-2] if s.endswith(".0") else s
+    return s if i18n.language() == i18n.EN else s.replace(".", ",")
 
 
 def _parse(text: str) -> float | None:
@@ -158,14 +162,21 @@ class _Row:
         row1 = tk.Frame(body, bg=bg)
         row1.grid(row=1, column=1, sticky="w", pady=(px(6), 0))
         self.w_var, self.h_var = tk.StringVar(), tk.StringVar()
+        # Tk strelice računaju samo sa decimalnom tačkom („42,5“ čitaju kao 42): korak se zato računa ovde,
+        # od teksta pre klika (pamte se poslednja dva upisa u polje)
+        self.typed = {"w": ["", ""], "h": ["", ""]}
+        for k, var in (("w", self.w_var), ("h", self.h_var)):
+            var.trace_add("write", lambda *_a, k=k, var=var: self.typed.__setitem__(k, [self.typed[k][1], var.get()]))
         self._lbl(row1, t("Širina")).pack(side="left", padx=(0, px(4)))
-        self.w_entry = tk.Spinbox(row1, textvariable=self.w_var, from_=pl.MIN_MM, to=max(pw, ph), increment=0.5,
-                                  width=6, command=lambda: dlg._commit_size(pic, "w"), **spin)
+        self.w_entry = tk.Spinbox(row1, textvariable=self.w_var, from_=pl.MIN_MM, to=max(pw, ph),
+                                  increment=SIZE_STEP, width=6,
+                                  command=(body.register(lambda d: dlg._step_size(pic, "w", d)), "%d"), **spin)
         self.w_entry.pack(side="left")
         self._lbl(row1, "×").pack(side="left", padx=px(5))
         self._lbl(row1, t("Visina")).pack(side="left", padx=(0, px(4)))
-        self.h_entry = tk.Spinbox(row1, textvariable=self.h_var, from_=pl.MIN_MM, to=max(pw, ph), increment=0.5,
-                                  width=6, command=lambda: dlg._commit_size(pic, "h"), **spin)
+        self.h_entry = tk.Spinbox(row1, textvariable=self.h_var, from_=pl.MIN_MM, to=max(pw, ph),
+                                  increment=SIZE_STEP, width=6,
+                                  command=(body.register(lambda d: dlg._step_size(pic, "h", d)), "%d"), **spin)
         self.h_entry.pack(side="left")
         self._lbl(row1, "mm").pack(side="left", padx=(px(4), 0))  # i18n: ne
 
@@ -178,6 +189,10 @@ class _Row:
         self.preset.pack(side="left")
         self.preset.bind("<<ComboboxSelected>>", lambda e: dlg._choose_preset(pic))
         self.preset.bind("<MouseWheel>", dlg._wheel)   # točkić pomera listu, ne menja meru
+        self.btn_all = FlatButton(row2, t("Primeni na sve"), lambda: dlg._apply_all(pic))
+        self.btn_all.configure(padx=px(10), pady=px(3), font=(ui.FONT, 9))
+        if len(dlg.layout.pictures) > 1:
+            self.btn_all.pack(side="left", padx=(px(8), 0))
 
         row3 = tk.Frame(body, bg=bg)
         row3.grid(row=3, column=1, sticky="w", pady=(px(6), 0))
@@ -205,9 +220,16 @@ class _Row:
         for key in ("<Return>", "<KP_Enter>"):
             self.copies_entry.bind(key, lambda e: dlg._commit_copies(pic) or "break")
         self.copies_entry.bind("<FocusOut>", lambda e: dlg._commit_copies(pic))
-        for w in (self.w_entry, self.h_entry, self.preset, self.copies_entry, self.btn_turn):
+        for w in (self.w_entry, self.h_entry, self.preset, self.btn_all, self.copies_entry, self.btn_turn):
             w.bind("<FocusIn>", lambda e: dlg._row_focus(pic, e.widget), add="+")
         self.refresh()
+
+    def release(self):
+        """Pri zatvaranju: bez praćenja polja (Tcl bi inače čuvao red i njegove StringVar-e) i bez veze sa prozorom."""
+        for var in (self.w_var, self.h_var):
+            for mode, name in var.trace_info():
+                var.trace_remove(mode, name)
+        self.dlg = None
 
     @staticmethod
     def _lbl(master, text):
@@ -562,7 +584,26 @@ class LayoutDialog:
             row.refresh()
             return
         (self.layout.set_width if which == "w" else self.layout.set_height)(pic, v)
-        self._changed([pic])
+        self._reflow([pic])
+
+    def _step_size(self, pic: int, which: str, direction: str):
+        """Strelica u polju mere: ±SIZE_STEP od onoga što je pisalo pre klika (i nepotvrđen upis), inače od mere."""
+        if self.closed:
+            return
+        before = _parse(self.rows[pic].typed[which][0])
+        if before is None:
+            before = self.layout.pictures[pic].size_mm[0 if which == "w" else 1]
+        v = before + (SIZE_STEP if direction == "up" else -SIZE_STEP)
+        (self.layout.set_width if which == "w" else self.layout.set_height)(pic, v)
+        self._reflow([pic])
+
+    def _reflow(self, pics=None):
+        """Posle promene mere, okretanja ili kopija: ako ništa nije pomereno rukom, sve se ponovo složi
+        (kao pri promeni papira); inače položaji ostaju."""
+        if self.layout.manually_moved:
+            self._changed(pics)
+        else:
+            self.repack()
 
     def _commit_copies(self, pic: int):
         if self.closed:
@@ -577,7 +618,7 @@ class LayoutDialog:
         key = self._sel_key()
         self.layout.set_copies(pic, n)
         self._restore_sel(key)
-        self._changed([pic])
+        self._reflow([pic])
 
     def _choose_preset(self, pic: int):
         k = self.rows[pic].preset.current()
@@ -586,13 +627,29 @@ class LayoutDialog:
         key = pl.PRESETS[k][0]
         self._last_preset = key
         self.layout.apply_preset(pic, key)
+        self._reflow([pic])
         self.select_picture(pic, from_list=True)
-        self._changed([pic])
+
+    def _apply_all(self, pic: int):
+        """„Primeni na sve“: brza mera ovog reda svim slikama; po meri: ista tačna mera kao okvir."""
+        if self.closed:
+            return
+        self._commit_size(pic, "w")      # i upis u polje koji još nije potvrđen
+        self._commit_size(pic, "h")
+        key = self._preset_of(pic) or None
+        if key:
+            self._last_preset = key
+        self.layout.apply_to_all(pic, key)
+        self._reflow()
+        self.select_picture(pic, from_list=True)
 
     def _turn(self, pic: int):
+        whole = self._preset_of(pic) == "cela"
         self.layout.turn(pic)
+        if whole:                        # „Cela strana“ ostaje cela strana i posle okretanja
+            self.layout.apply_preset(pic, "cela")
+        self._reflow([pic])
         self.select_picture(pic, from_list=True)
-        self._changed([pic])
 
     def _commit_all(self):
         for row in self.rows:
@@ -853,7 +910,7 @@ class LayoutDialog:
         if i is not None:
             p = self.layout.placements[i]
             self._drag = {"i": i, "dx": x - p.x, "dy": y - p.y, "start": (p.x, p.y), "at": (e.x, e.y),
-                          "moving": False, "moved": self.layout.manually_moved}
+                          "moving": False}
 
     def _nav_target(self, e) -> FlatButton | None:
         try:
@@ -973,7 +1030,7 @@ class LayoutDialog:
         mine = [j for j, p in enumerate(lay.placements) if p.picture == pic]
         here = [j for j in mine if lay.placements[j].page == self.page]
         self.selected = (here or mine)[-1]
-        self._changed([pic])
+        self._reflow([pic])
 
     # ------------------------------------------------------------------ kraj
 
@@ -1039,5 +1096,5 @@ class LayoutDialog:
         self._photos.clear()
         # Prekid kruga dijalog ↔ redovi: inače bi StringVar-e oslobodio GC u nekoj drugoj niti (Tk to ne dozvoljava)
         for row in self.rows:
-            row.dlg = None
+            row.release()
         self.rows = []

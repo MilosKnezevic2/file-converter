@@ -76,8 +76,10 @@ Danas aplikacija ne dopušta ništa od toga: slika se samo smanji i centrira, je
   | Cela strana | papir minus 2 × 5 mm |
 
   Mera se okreće da prati orijentaciju slike: za položenu sliku 10×15 postaje 150 × 100. Slika se zatim **uklapa cela** u tu meru uz svoj odnos stranica: jedna dimenzija je tačna, druga je manja ili jednaka.
-- **Početna veličina:** sve slike su na „Cela strana“, osim ako je poslednja izabrana brza mera zapamćena (vidi Pamćenje).
+- **Početna veličina:** ako je poslednja izabrana brza mera zapamćena (vidi Pamćenje), sve slike počinju na njoj. Inače svaka slika počinje u svojoj prirodnoj veličini (iz dpi; bez dpi se uzima 96), ako staje u sigurnu površinu papira; ako ne staje, počinje na „Cela strana“. Vizitkarta skenirana na 300 dpi tako odmah ima 85 × 55 mm, bez napomene o uvećanju.
 - **Uvećanje:** ako mera traži uvećanje preko prirodne veličine slike (izračunate iz dpi; bez dpi se uzima 96), pored slike u listi piše „uvećano, može biti mutno“. Uvećanje se ne zabranjuje.
+- **Primeni na sve:** dugme u redu daje svim slikama meru tog reda: brzu meru, ili, kad je mera po meri, isti okvir (okrenut da prati svaku sliku), pa svaka slika zadržava svoj odnos stranica.
+- Polja mera pokazuju decimalni zarez (srpski, nemački, španski) ili tačku (engleski); prihvata se i jedno i drugo.
 
 ### Kopije
 - Broj kopija je od 1 do 50.
@@ -88,11 +90,13 @@ Danas aplikacija ne dopušta ništa od toga: slika se samo smanji i centrira, je
 ### Okreni 90°
 - Okreće sliku u smeru kazaljke, menja odnos stranica i zadržava gornji levi ugao.
 - Ako tada slika izlazi sa papira, pomera se nazad unutra.
+- Slika na „Cela strana“ ostaje na „Cela strana“ (posle okretanja uklapa se u stranu u novom smeru).
 
 ### Slaganje („Složi ponovo“ i početni raspored)
 - Slike i kopije idu redom iz liste: sleva nadesno, pa red po red odozgo, od gornjeg levog ugla sigurne ivice, sa razmakom od 5 mm (police: visina reda je najviša slika u redu).
 - Kada slika ne stane na stranu, prelazi na novu stranu.
 - Slika veća od sigurne površine papira smanjuje se na „Cela strana“ i stavlja na svoju stranu.
+- Posle promene mere (i „Primeni na sve“), okretanja ili broja kopija raspored se ponovo složi, kao pri promeni papira, ali samo ako ništa nije pomereno rukom; inače ručni položaji ostaju.
 
 ### Pomeranje
 - **Mišem:** prevlačenje premešta sliku. Položaj se zaokružuje na 1 mm.
