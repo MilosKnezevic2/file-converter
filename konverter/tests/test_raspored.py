@@ -108,9 +108,9 @@ def test_presets():
     # početna mera iz create, i „cela“ na položenom papiru (287 × 200)
     lay = PaperLayout.create([src(300, 400)], preset="pasos")
     assert close(lay.pictures[0].size_mm, (33.75, 45))
-    lay = PaperLayout.create([src(300, 200)], "A4", LANDSCAPE)
+    lay = PaperLayout.create([src(300, 200)], "A4", LANDSCAPE, "cela")
     assert close(lay.pictures[0].size_mm, (287, 287 * 2 / 3))
-    lay = PaperLayout.create([src(200, 400)], "A4", LANDSCAPE)
+    lay = PaperLayout.create([src(200, 400)], "A4", LANDSCAPE, "cela")
     assert close(lay.pictures[0].size_mm, (100, 200))
     # okrenuta slika prati novu orijentaciju
     lay = PaperLayout.create([src(300, 200)])
@@ -478,6 +478,90 @@ def test_round_trip():
         raise AssertionError("broj izvora")
 
 
+def test_start_size():
+    """Bez zapamćene mere: prirodna veličina (iz dpi) ako staje u sigurnu površinu, inače „Cela strana“."""
+    card = src(1004, 650, 300.0)                     # vizitkarta skenirana na 300 dpi
+    lay = PaperLayout.create([card])
+    assert close(lay.pictures[0].size_mm, (1004 / 300 * 25.4, 650 / 300 * 25.4)), lay.pictures[0].size_mm
+    assert close(lay.pictures[0].size_mm, (85, 55), 0.05) and lay.pictures[0].enlarged is False
+    tiny = src(100, 100, 96.0)
+    lay = PaperLayout.create([tiny])
+    assert close(lay.pictures[0].size_mm, tiny.natural_mm) and not lay.pictures[0].enlarged
+    # telefon (4032 × 3024 na 72 dpi = 1422 mm): ne staje -> cela strana
+    lay = PaperLayout.create([src(4032, 3024, 72.0)])
+    assert close(lay.pictures[0].size_mm, (200, 150)), lay.pictures[0].size_mm
+    # 250 × 150 mm: ne staje na uspravan A4 (200 mm), staje na položen (287 × 200)
+    wide = src(round(250 / 25.4 * 100), round(150 / 25.4 * 100), 100.0)
+    assert close(PaperLayout.create([wide]).pictures[0].size_mm[0], 200)
+    assert close(PaperLayout.create([wide], "A4", LANDSCAPE).pictures[0].size_mm, wide.natural_mm)
+    # tačno sigurna površina staje
+    edge = src(round(200 / 25.4 * 254), round(100 / 25.4 * 254), 254.0)
+    assert close(PaperLayout.create([edge]).pictures[0].size_mm, edge.natural_mm)
+    # zapamćena brza mera ima prednost
+    lay = PaperLayout.create([card, tiny], preset="10x15")
+    assert close(lay.pictures[0].size_mm[0], 150) and close(lay.pictures[1].size_mm, (100, 100))
+    # dve vizitkarte od 300 dpi odmah stoje jedna pored druge na prvoj strani
+    lay = PaperLayout.create([card, card])
+    assert [(p.page, p.y) for p in lay.placements] == [(0, 5), (0, 5)] and lay.page_count == 1, lay.placements
+
+
+def test_apply_to_all():
+    sources = [src(300, 200, 10), src(200, 300, 10), src(400, 400, 10)]
+    lay = PaperLayout.create(sources, preset="cela")
+    lay.apply_to_all(0, "10x15")               # brza mera: svaka slika prati svoju orijentaciju
+    assert close(lay.pictures[0].size_mm, (150, 100))
+    assert close(lay.pictures[1].size_mm, (100, 150))
+    assert close(lay.pictures[2].size_mm, (100, 100))
+    # tačna mera po meri: isti okvir (okrenut da prati sliku), odnos stranica svake slike ostaje
+    lay.set_width(0, 90)                       # 90 × 60
+    lay.apply_to_all(0, None)
+    assert close(lay.pictures[0].size_mm, (90, 60))
+    assert close(lay.pictures[1].size_mm, (60, 90))
+    assert close(lay.pictures[2].size_mm, (60, 60))
+    # okrenuta slika: okvir prati ono što se vidi
+    lay.turn(1)                                # sada položena 90 × 60
+    lay.apply_to_all(1, None)
+    assert close(lay.pictures[0].size_mm, (90, 60)) and close(lay.pictures[1].size_mm, (90, 60))
+    # „cela“ svima, i na položenom papiru
+    lay.set_paper("A4", LANDSCAPE)
+    lay.apply_to_all(2, "cela")
+    assert close(lay.pictures[0].size_mm, (287, 287 * 2 / 3)) and close(lay.pictures[2].size_mm, (200, 200))
+    assert all(inside_paper(lay, i) for i in range(len(lay.placements)))
+    try:
+        lay.apply_to_all(0, "x")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("nepoznata mera")
+
+
+def test_from_dict_clamps():
+    """Zapamćen raspored za sliku koja je u međuvremenu promenjena (drugi odnos) ne izlazi sa papira."""
+    wide = [src(400, 200, name="a.jpg")]
+    lay = PaperLayout.create(wide, preset="cela")      # 200 × 100
+    lay.move(0, 5, 190, snap=False)
+    d = lay.to_dict()
+    tall = [src(200, 400, name="a.jpg")]               # ista putanja, sada uspravna 1:2
+    back = PaperLayout.from_dict(d, tall)
+    w, h = back.pictures[0].size_mm
+    assert h <= 297 + 1e-6 and close(w * 2, h), (w, h)
+    assert all_on_paper(back), back.rect(0)
+    # i premala mera, kopija van papira i strana van opsega
+    d = lay.to_dict()
+    d["pictures"][0]["width_mm"] = 0.5
+    d["placements"][0].update(x=-40, y=500, page=7)
+    back = PaperLayout.from_dict(d, wide)
+    assert close(back.pictures[0].size_mm, (10, 5)) and all_on_paper(back), back.rect(0)
+    assert back.page_count == 8 and back.placements[0].page == 7
+    d["placements"][0]["picture"] = 3
+    try:
+        PaperLayout.from_dict(d, wide)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("slika van opsega")
+
+
 def main():
     test_paper_sizes()
     test_size_locked_aspect()
@@ -494,6 +578,9 @@ def main():
     test_set_paper_repacks()
     test_settings_defaults()
     test_round_trip()
+    test_start_size()
+    test_apply_to_all()
+    test_from_dict_clamps()
     print("OK")
 
 

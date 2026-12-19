@@ -100,12 +100,25 @@ class PaperLayout:
 
     @classmethod
     def create(cls, sources, paper: str = "A4", orientation: str = PORTRAIT, preset: str = "") -> PaperLayout:
+        """preset: zapamćena brza mera za sve slike; "" = prirodna veličina ako staje, inače „Cela strana“."""
         lay = cls(paper, orientation)
         lay.pictures = [Picture(s, 1.0) for s in sources]
         for i in range(len(lay.pictures)):
-            lay.apply_preset(i, preset)
+            if preset:
+                lay.apply_preset(i, preset)
+            else:
+                lay._start_size(i)
         lay.pack()
         return lay
+
+    def _start_size(self, pic: int) -> None:
+        """Prirodna veličina (iz dpi) ako staje u sigurnu površinu, inače „Cela strana“."""
+        nw, nh = self.pictures[pic].source.natural_mm
+        pw, ph = self.page_size()
+        if nw <= pw - 2 * SAFE_MM + _EPS and nh <= ph - 2 * SAFE_MM + _EPS:
+            self._set_size(pic, nw)
+        else:
+            self.apply_preset(pic, "cela")
 
     # --- papir ---
 
@@ -152,14 +165,34 @@ class PaperLayout:
         if key and key not in _PRESET_MM:
             raise ValueError(f"preset={key!r}")
         mm = _PRESET_MM.get(key)
-        w, h = self.pictures[pic]._px()
         if mm is None:
             pw, ph = self.page_size()
+            w, h = self.pictures[pic]._px()
             bw, bh = pw - 2 * SAFE_MM, ph - 2 * SAFE_MM
+            self._set_size(pic, w * min(bw / w, bh / h))
         else:
-            lo, hi = sorted(mm)
-            bw, bh = (lo, hi) if h > w else (hi, lo)
+            self._fit_box(pic, mm)
+
+    def _fit_box(self, pic: int, box: tuple[float, float]) -> None:
+        """Slika se uklapa cela u okvir koji se okreće da prati sliku (uspravna slika -> uspravan okvir)."""
+        w, h = self.pictures[pic]._px()
+        lo, hi = sorted(box)
+        bw, bh = (lo, hi) if h > w else (hi, lo)
         self._set_size(pic, w * min(bw / w, bh / h))
+
+    def apply_to_all(self, pic: int, key: str | None) -> None:
+        """„Primeni na sve“: brza mera `key` svim slikama; key=None: tačna mera slike `pic` kao okvir
+        (okrenut da prati svaku sliku), pa svaka slika zadržava svoj odnos stranica. Ne slaže ponovo."""
+        if key is None:
+            box = self.pictures[pic].size_mm
+            for i in range(len(self.pictures)):
+                if i != pic:
+                    self._fit_box(i, box)
+        else:
+            if key not in _PRESET_MM:
+                raise ValueError(f"preset={key!r}")
+            for i in range(len(self.pictures)):
+                self.apply_preset(i, key)
 
     def turn(self, pic: int) -> None:
         """Okreni 90° u smeru kazaljke: gornji levi ugao ostaje, slika se vraća na papir."""
@@ -357,8 +390,16 @@ class PaperLayout:
                         for s, p in zip(sources, d["pictures"])]
         lay.placements = [Placement(int(p["picture"]), float(p["x"]), float(p["y"]), int(p["page"]))
                           for p in d["placements"]]
-        lay.page_count = int(d["page_count"])
+        bad = [p for p in lay.placements if not 0 <= p.picture < len(lay.pictures) or p.page < 0]
+        if bad:
+            raise ValueError(f"placement={bad[0]!r}")
+        lay.page_count = max(int(d["page_count"]), lay.used_page_count(), 1)
         lay.manually_moved = bool(d["manually_moved"])
+        # Ista pravila kao pri upisu mere: slika je mogla da se promeni (drugi odnos stranica), a ne sme izaći sa papira
+        for i, p in enumerate(lay.pictures):
+            lay._set_size(i, p.width_mm)
+        for i in range(len(lay.placements)):
+            lay._clamp(i)
         return lay
 
 
