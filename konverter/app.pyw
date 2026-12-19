@@ -1247,10 +1247,18 @@ class App:
         import images
         import layout_dialog
 
+        cursor = self.root.cget("cursor")
+        self.root.configure(cursor="watch")      # mnogo velikih slika: čitanje zaglavlja traje
+        self.root.update_idletasks()
         try:
             sources = images.probe([i.path for i in todo])
         except cv.ConversionError as e:
-            messagebox.showerror(t("Rasporedi na papiru"), str(e), parent=self.root)
+            sources = None
+            error = str(e)
+        finally:
+            self.root.configure(cursor=cursor)
+        if sources is None:
+            messagebox.showerror(t("Rasporedi na papiru"), error, parent=self.root)
             return
         key = tuple(str(i.path) for i in todo)
         saved = self.img_layout[1] if self.img_layout and self.img_layout[0] == key else None

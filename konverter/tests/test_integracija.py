@@ -312,6 +312,46 @@ def _raspored(root, app, src: Path, app_mod):
             assert max(abs(a - b) for a, b in zip(info["bbox"], pg.rect)) < 0.5, (info["bbox"], pg.rect)
             assert abs(pg.rect.width / pg.rect.height - 4 / 3) < 0.01, pg.rect
 
+    # h) u prozor idu samo slike koje se konvertuju u PDF: slika sa drugim ciljem i slika iz praćenja fascikli
+    #    se ne šalju i ostaju kako su bile; dok se čitaju mere slika kursor je „watch“, posle se vraća
+    import converter as cv
+    import images
+
+    app._clear()
+    make_png(src / "s4.png", "yellow")
+    app._add_paths([str(src / "s1.png"), str(src / "s4.png")])
+    item(app, "s4.png").target = cv.WORD
+    app._add_watched(src / "s2.png", cv.PDF, TMP / "izlaz_w")
+    assert any(i.watch_target and i.path.name == "s2.png" for i in app.items)
+    before = [(i.path.name, i.status, i.target, i.result, i.watch_target) for i in app.items]
+    cursor = root.cget("cursor")
+    seen = []
+    real_probe = images.probe
+    images.probe = lambda files: (seen.append(([Path(f).name for f in files], root.cget("cursor"))),
+                                  real_probe(files))[1]
+    choice["cancel"] = True
+    try:
+        app._arrange_images()
+    finally:
+        images.probe = real_probe
+        choice["cancel"] = False
+    assert calls[-1][0] == [("s1.png", 0)], calls[-1]
+    assert seen == [(["s1.png"], "watch")], seen
+    assert root.cget("cursor") == cursor, root.cget("cursor")
+    assert app.worker is None
+    assert [(i.path.name, i.status, i.target, i.result, i.watch_target) for i in app.items] == before
+    # neispravna slika: kursor se vraća i posle greške
+    real_error = app_mod.messagebox.showerror
+    app_mod.messagebox.showerror = lambda title, msg, **kw: seen.append(("greška", root.cget("cursor")))
+    try:
+        app._add_paths([str(src / "los.png")])
+        app._arrange_images()
+    finally:
+        app_mod.messagebox.showerror = real_error
+    assert seen[-1] == ("greška", cursor) and root.cget("cursor") == cursor, seen
+    app._clear()
+    assert not app.items
+
 
 def main():
     shutil.rmtree(TMP, ignore_errors=True)

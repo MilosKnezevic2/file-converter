@@ -783,7 +783,7 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     '„Kao sistem“ bira jezik Windowsa (srpski, španski ili nemački), inače engleski.': '«Igual que el sistema» usa el idioma de Windows (serbio, español o alemán); si no, inglés.',
     'Redosled menjaš prevlačenjem reda mišem ili sa Alt+↑/↓': 'Cambiar el orden: arrastra una fila o pulsa Alt+↑/↓',
     'Word ne odgovara dok otvara PDF.': 'Word dejó de responder al abrir el PDF.',
-    'Rasporedi na papiru': 'Organizar en el papel',
+    'Rasporedi na papiru': 'Colocar en la hoja',
     'Prevuci slike mišem po papiru. Strelice pomeraju izabranu sliku za 1 mm (sa Shift za 10 mm), a Alt dok vučeš isključuje lepljenje.': 'Arrastra las imágenes sobre el papel con el ratón. Las flechas mueven la imagen seleccionada 1 mm (10 mm con Mayús); mantén Alt al arrastrar para desactivar el ajuste.',
     'Papir:': 'Papel:',
     'Uspravno': 'Vertical',
@@ -817,7 +817,7 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     '9×13': '9×13',
     '10×15': '10×15',
     '13×18': '13×18',
-    'Rasporedi na papiru…': 'Organizar en el papel…',
-    'Lista fajlova se promenila dok je prozor bio otvoren. Otvori „Rasporedi na papiru…“ ponovo.': 'La lista de archivos cambió mientras la ventana estaba abierta. Abre «Organizar en el papel…» de nuevo.',
+    'Rasporedi na papiru…': 'Colocar en hoja…',
+    'Lista fajlova se promenila dok je prozor bio otvoren. Otvori „Rasporedi na papiru…“ ponovo.': 'La lista de archivos cambió mientras la ventana estaba abierta. Abre «Colocar en hoja…» de nuevo.',
     'PDF po rasporedu pravi se čim se završi konverzija koja je u toku.': 'El PDF con la disposición se creará en cuanto termine la conversión en curso.',
 }
