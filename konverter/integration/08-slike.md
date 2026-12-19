@@ -301,3 +301,14 @@ Iz isečaka za app.pyw: „Slike“, „Format:“, „Slike u PDF:“, „Veli�
   3. PDF + cilj „Slike“, JPG 300 dpi → `ime_str-001.jpg` … pored PDF-a.
   4. `"%LOCALAPPDATA%\Programs\Konverter fajlova\Konverter fajlova.exe" --samotest C:\Temp\log.txt images C:\Temp\a.pdf`
      i `… --samotest C:\Temp\log.txt docx --spoji C:\Temp\a.jpg C:\Temp\b.heic` → u logu „done“ za sve stavke.
+
+## Raspored na papiru (`probe`, `layout_to_pdf`)
+
+| Funkcija | Šta radi |
+|---|---|
+| `probe(files) -> list[paper_layout.Source]` | Mere slika bez dekodiranja piksela (Pillow lazy open). Mere su posle EXIF okretanja; TIFF daje jedan `Source` po strani, GIF samo prvi kadar. Fajl koji ne može da se otvori diže `ConversionError` sa imenom. |
+| `layout_to_pdf(layout, dst, progress=None, title=None) -> Path` | PDF tačno po `PaperLayout`: jedna strana papira = jedna strana PDF-a (veličina papira u tačkama, 1 mm = 72/25,4 pt), pravougaonik slike je `layout.rect(i)`. Prazne strane na kraju se ne upisuju, prazne u sredini se upisuju. `progress(i, n)` ide po položaju. |
+
+- Slike se čitaju kroz iste `_open_image` i `_frames` (JPEG bajt-za-bajt, EXIF, providnost u belo). Isti izvor (fajl, strana) ubacuje se jednom; kopije i drugačije okrenute iste slike koriste isti objekat (`insert_image(xref=…)`, uz sopstveni `rotate`).
+- „Okreni 90°“ je u smeru kazaljke, a `rotate` u PyMuPDF-u ide suprotno: `rotate = (EXIF_rotacija - turned) % 360`. Smer je proveren pikselima za 0/90/180/270.
+- `converter.merge_images(..., image_opts={"layout": PaperLayout})` poziva `layout_to_pdf`; `files` određuje samo ime izlaza (`merged_stem`), a `opts`, `ask` i `reserved` rade kao do sada. `_pdf_opts` se ne menja.

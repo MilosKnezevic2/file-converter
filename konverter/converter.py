@@ -1417,13 +1417,20 @@ def merge_images(files, out_dir: str | Path | None = None, progress=None, image_
         os.makedirs(_long(folder), exist_ok=True)
     except OSError as e:
         raise ConversionError(_os_message(e, folder=folder)) from e
+    layout = (image_opts or {}).get("layout")    # raspored na papiru: files određuje samo ime izlaza
     if opts is None:
-        return images.images_to_pdf(files, images.merged_pdf_path(files, folder), progress=progress,
-                                    **_pdf_opts(image_opts or {}))[0]
+        dst = images.merged_pdf_path(files, folder)
+        if layout is not None:
+            return images.layout_to_pdf(layout, dst, progress=progress)
+        return images.images_to_pdf(files, dst, progress=progress, **_pdf_opts(image_opts or {}))[0]
     stem = images.merged_stem(files)
+    if layout is not None:
+        make = lambda dst: images.layout_to_pdf(layout, dst, progress=progress, title=stem)  # noqa: E731
+    else:
+        make = lambda dst: images.images_to_pdf(files, dst, progress=progress, title=stem,  # noqa: E731
+                                                **_pdf_opts(image_opts or {}))
     return _single_output(files[0].with_name(stem + files[0].suffix), files[0], folder, PDF, opts, 1, ask, reserved,
-                          lambda dst: images.images_to_pdf(files, dst, progress=progress, title=stem,
-                                                           **_pdf_opts(image_opts or {})))
+                          make)
 
 
 def _pdf_opts(opts: dict) -> dict:

@@ -242,6 +242,109 @@ def images_to_pdf(files, dst, page: str = PAGE_FIT, orientation: str = ORIENT_AU
     return made
 
 
+# ---------------------------------------------------------------- raspored na papiru
+
+def probe(files) -> list:
+    """Mere slika bez dekodiranja piksela: jedan paper_layout.Source po slici (TIFF po strani, GIF prvi kadar).
+    Mere su posle EXIF okretanja, kao u images_to_pdf."""
+    from PIL import Image
+
+    from paper_layout import Source
+
+    out: list[Source] = []
+    for path in map(Path, files):
+        if path.suffix.lower() in HEIF_EXT and not heif_available():
+            raise ConversionError(t("HEIC/HEIF slike ne mogu da se otvore jer nedostaje dodatak pillow-heif."))
+        try:
+            with open(_long(path), "rb") as fh:
+                img = Image.open(fh)     # lazy: čita samo zaglavlje
+                try:
+                    swap = img.getexif().get(0x0112, 1) in (5, 6, 7, 8)
+                    count = getattr(img, "n_frames", 1) if (img.format or "").upper() == "TIFF" else 1
+                    for i in range(count):
+                        if count > 1:
+                            img.seek(i)
+                        w, h = img.size
+                        out.append(Source(path, i, *((h, w) if swap else (w, h)), _dpi(img)))
+                finally:
+                    img.close()
+        except ConversionError:
+            raise
+        except OSError as e:
+            if isinstance(e, Image.UnidentifiedImageError) or not e.strerror:
+                raise ConversionError(t("„{name}“ nije ispravna slika ili format nije podržan.", name=path.name)) from e
+            raise ConversionError(t("Ne mogu da pročitam „{name}“: {err}", name=path.name, err=e.strerror)) from e
+        except Image.DecompressionBombError as e:
+            raise ConversionError(t("Slika „{name}“ je prevelika.", name=path.name)) from e
+        except Exception as e:
+            raise ConversionError(t("„{name}“ nije ispravna slika ili format nije podržan.", name=path.name)) from e
+    return out
+
+
+def layout_to_pdf(layout, dst, progress=None, title: str | None = None) -> Path:
+    """PDF tačno po rasporedu (paper_layout.PaperLayout): jedna strana papira = jedna strana PDF-a.
+    Svaki izvor (fajl, strana) se ubacuje jednom; kopije dele isti objekat. Prazne strane na kraju se izostavljaju."""
+    import pymupdf
+
+    mm = 72 / 25.4
+    places = list(layout.placements)
+    if not places:
+        raise ConversionError(t("Nije izabrana nijedna slika."))
+    dst = Path(dst)
+    _mkdir(dst.parent)
+    pw, ph = layout.page_size()
+    needed: dict[Path, set[int]] = {}
+    for pl_ in places:
+        s = layout.pictures[pl_.picture].source
+        needed.setdefault(Path(s.path), set()).add(s.frame)
+
+    doc = pymupdf.open()
+    try:
+        for _ in range(layout.used_page_count()):
+            doc.new_page(width=pw * mm, height=ph * mm)
+        loaded: dict[tuple[Path, int], bytes] = {}     # (fajl, strana) -> bajtovi, do prvog ubacivanja
+        rots: dict[tuple[Path, int], int] = {}        # (fajl, strana) -> rotacija iz EXIF-a
+        xrefs: dict[tuple[Path, int], int] = {}
+        for n, pl_ in enumerate(places, 1):
+            pic = layout.pictures[pl_.picture]
+            key = (Path(pic.source.path), pic.source.frame)
+            x0, y0, x1, y1 = layout.rect(n - 1)
+            rect = pymupdf.Rect(x0 * mm, y0 * mm, x1 * mm, y1 * mm)
+            try:
+                if key not in rots:
+                    log.info("Slika u PDF (raspored): %s", key[0])
+                    img, data = _open_image(key[0])
+                    try:
+                        for i, (payload, _w, _h, _dpi_, rot) in enumerate(_frames(img, data)):
+                            if i in needed[key[0]]:
+                                loaded[(key[0], i)], rots[(key[0], i)] = payload, rot
+                    finally:
+                        img.close()
+                turn = (rots[key] - pic.turned) % 360        # rotate u PyMuPDF-u ide suprotno od kazaljke
+                page = doc[pl_.page]
+                if key in xrefs:
+                    page.insert_image(rect, xref=xrefs[key], rotate=turn, keep_proportion=False)
+                else:
+                    xrefs[key] = page.insert_image(rect, stream=loaded.pop(key), rotate=turn, keep_proportion=False)
+            except ConversionError:
+                raise
+            except Exception as e:
+                log.exception("Slika %s", key[0])
+                raise ConversionError(t("Slika „{name}“ ne može da se ubaci u PDF: {err}",
+                                        name=key[0].name, err=e)) from e
+            if progress:
+                progress(n, len(places))
+        doc.set_metadata({"title": title or dst.stem, "creator": APP_NAME})
+        try:
+            Path(_long(dst)).write_bytes(doc.tobytes(garbage=3, deflate=True))
+        except OSError as e:
+            _remove([dst])
+            raise ConversionError(t("Ne mogu da sačuvam „{name}“: {err}", name=dst.name, err=e.strerror or e)) from e
+    finally:
+        doc.close()
+    return dst
+
+
 def merged_stem(files) -> str:
     """„<prva slika> (spojeno N slika)“; za jednu sliku samo njeno ime."""
     files = [Path(f) for f in files]

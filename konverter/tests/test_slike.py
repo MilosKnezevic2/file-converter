@@ -10,7 +10,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import converter  # noqa: E402
 import images  # noqa: E402
+import output_options as oo  # noqa: E402
+import paper_layout as pl  # noqa: E402
 import pymupdf  # noqa: E402
 from converter import ConversionError  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -253,6 +256,160 @@ def test_long_path(d: Path, f: dict[str, Path]):
     imgs = images.pdf_to_images(out, plain.parent)
     assert Path("\\\\?\\" + str(imgs[0])).exists() and imgs[0].name == "slika_str-001.png"
 
+PT_MM = 25.4 / 72
+
+
+def rect_mm(page_rect_pt):
+    return tuple(v * PT_MM for v in page_rect_pt)
+
+
+def same_rect(a, b, tol=0.1):
+    return all(abs(x - y) < tol for x, y in zip(a, b))
+
+
+def test_probe(d: Path, f: dict[str, Path]):
+    r = images.probe([f["rot6"]])
+    assert len(r) == 1 and (r[0].px_w, r[0].px_h, r[0].frame) == (200, 400, 0) and abs(r[0].dpi - 72) < 1e-6, r
+    assert r[0].path == f["rot6"]
+    t3 = images.probe([f["tif"]])
+    assert [s.frame for s in t3] == [0, 1, 2] and all((s.px_w, s.px_h) == (200, 280) for s in t3)
+    assert [(s.frame, s.px_w) for s in images.probe([f["gif"], f["bmp"]])] == [(0, 100), (0, 120)]  # GIF: prvi kadar
+    assert images.probe([f["foto"]])[0].dpi == images.DEFAULT_DPI
+    assert images.probe([]) == []
+    raises(lambda: images.probe([f["foto"], f["bad"]]), "pokvareno.png")
+
+
+def test_layout_pdf_exact(d: Path, f: dict[str, Path]):
+    lay = pl.PaperLayout.create(images.probe([f["foto"], f["bmp"]]), "A4", pl.LANDSCAPE)
+    lay.set_width(0, 85)
+    lay.set_width(1, 60)
+    lay.set_copies(0, 3)
+    lay.pack()
+    lay.add_page()
+    bmp = next(i for i, p in enumerate(lay.placements) if p.picture == 1)
+    lay.move_to_page(bmp, 1)
+    lay.move(bmp, 20, 30, snap=False)
+    foto = [i for i, p in enumerate(lay.placements) if p.picture == 0]
+    lay.move(foto[2], 120, 40, snap=False)
+    steps = []
+    out = images.layout_to_pdf(lay, d / "raspored.pdf", progress=lambda a, b: steps.append((a, b)), title="Naslov")
+    assert out == d / "raspored.pdf" and out.exists()
+    assert steps[-1] == (4, 4) and len(steps) == 4, steps
+    doc = pymupdf.open(out)
+    assert doc.page_count == 2 and doc.metadata["title"] == "Naslov"
+    for pg in doc:
+        assert abs(pg.rect.width - 841.89) < 0.01 and abs(pg.rect.height - 595.28) < 0.01, pg.rect
+    for n, pg in enumerate(doc):
+        want = [lay.rect(i) for i, p in enumerate(lay.placements) if p.page == n]
+        got = [rect_mm(info["bbox"]) for info in pg.get_image_info(xrefs=True)]
+        assert len(got) == len(want) == (3 if n == 0 else 1), (n, len(got), len(want))
+        for w in want:
+            assert any(same_rect(w, g) for g in got), (n, w, got)
+    xrefs = {info["xref"] for info in doc[0].get_image_info(xrefs=True)}
+    assert len(xrefs) == 1, xrefs                       # foto je ubačena jednom
+    x = xrefs.pop()
+    assert doc.xref_get_key(x, "Filter")[1] == "/DCTDecode"
+    assert doc.xref_stream_raw(x) == f["foto"].read_bytes()
+    assert sum(1 for i in range(1, doc.xref_length()) if doc.xref_get_key(i, "Subtype")[1] == "/Image") == 2
+    doc.close()
+
+    # Letter uspravno, jedna slika: tačna strana
+    lay = pl.PaperLayout.create(images.probe([f["bmp"]]), "Letter", pl.PORTRAIT)
+    out = images.layout_to_pdf(lay, d / "letter.pdf")
+    with pymupdf.open(out) as doc:
+        assert abs(doc[0].rect.width - 612) < 0.1 and abs(doc[0].rect.height - 792) < 0.1, doc[0].rect
+    raises(lambda: images.layout_to_pdf(pl.PaperLayout(), d / "prazno.pdf"), "")
+    assert not (d / "prazno.pdf").exists()
+
+
+def sample(page, rect, fx, fy):
+    """Boja piksela na (fx, fy) razmera pravougaonika slike (u mm)."""
+    pix = page.get_pixmap(alpha=False)
+    x = (rect[0] + (rect[2] - rect[0]) * fx) / PT_MM
+    y = (rect[1] + (rect[3] - rect[1]) * fy) / PT_MM
+    return pix.pixel(int(x), int(y))
+
+
+def test_layout_pdf_orientation(d: Path, f: dict[str, Path]):
+    RED, BLUE, GREEN = (255, 0, 0), (0, 0, 255), (0, 255, 0)
+    # rot6 (crveno gore, plavo dole posle EXIF-a) četiri puta: 0, 90, 180, 270 u smeru kazaljke (isti xref)
+    lay = pl.PaperLayout.create(images.probe([f["rot6"]] * 4), "A4", pl.LANDSCAPE)
+    for i in range(4):
+        lay.set_width(i, 30)
+        for _ in range(i):
+            lay.turn(i)
+    lay.pack()
+    out = images.layout_to_pdf(lay, d / "okret.pdf")
+    with pymupdf.open(out) as doc:
+        assert doc.page_count == 1
+        pg = doc[0]
+        assert len({info["xref"] for info in pg.get_image_info(xrefs=True)}) == 1
+        for i in range(4):
+            r = lay.rect(i)
+            up, right, down, left = (sample(pg, r, .5, .1), sample(pg, r, .9, .5), sample(pg, r, .5, .9),
+                                     sample(pg, r, .1, .5))
+            red_at = {0: up, 90: right, 180: down, 270: left}[lay.pictures[i].turned]
+            blue_at = {0: down, 90: left, 180: up, 270: right}[lay.pictures[i].turned]
+            assert near(red_at, RED) and near(blue_at, BLUE), (i, lay.pictures[i].turned, up, right, down, left)
+
+    # obična položena slika (levo zeleno, desno crveno) okrenuta 90: levi deo ide gore
+    wide = Image.new("RGB", (300, 150), "red")
+    wide.paste((0, 255, 0), (0, 0, 150, 150))
+    wide.save(d / "siroka.png")
+    lay = pl.PaperLayout.create(images.probe([d / "siroka.png"]), "A4", pl.PORTRAIT)
+    lay.set_width(0, 80)
+    lay.turn(0)
+    out = images.layout_to_pdf(lay, d / "siroka.pdf")
+    with pymupdf.open(out) as doc:
+        r = lay.rect(0)
+        assert r[3] - r[1] > r[2] - r[0]
+        assert near(sample(doc[0], r, .5, .2), GREEN) and near(sample(doc[0], r, .5, .8), RED)
+
+    # TIFF: svaka strana je zasebna slika; strana 2 je plava
+    lay = pl.PaperLayout.create(images.probe([f["tif"]]), "A4", pl.PORTRAIT)
+    for i in range(3):
+        lay.set_width(i, 40)
+    lay.pack()
+    out = images.layout_to_pdf(lay, d / "tif.pdf")
+    with pymupdf.open(out) as doc:
+        for i, c in enumerate(((255, 0, 0), (0, 255, 0), BLUE)):
+            assert near(sample(doc[lay.placements[i].page], lay.rect(i), .5, .5), c), i
+
+    # prazna strana u sredini se upisuje, prazna na kraju ne
+    lay = pl.PaperLayout.create(images.probe([f["bmp"]]), "A4", pl.PORTRAIT)
+    lay.add_page()
+    lay.add_page()
+    lay.add_page()
+    lay.move_to_page(0, 2)
+    assert lay.page_count == 4
+    out = images.layout_to_pdf(lay, d / "prazne.pdf")
+    with pymupdf.open(out) as doc:
+        assert doc.page_count == 3 and not doc[0].get_image_info() and not doc[1].get_image_info()
+        assert len(doc[2].get_image_info()) == 1
+
+
+def test_merge_with_layout(d: Path, f: dict[str, Path]):
+    lay = pl.PaperLayout.create(images.probe([f["foto"], f["bmp"]]), "A4", pl.PORTRAIT)
+    lay.set_width(0, 90)
+    lay.set_width(1, 50)
+    lay.pack()
+    out = converter.merge_images([f["foto"], f["bmp"]], d / "izlaz", image_opts={"layout": lay})
+    assert out.name == "foto (spojeno 2 slike).pdf" and out.parent == d / "izlaz", out
+    with pymupdf.open(out) as doc:
+        assert doc.page_count == 1 and abs(doc[0].rect.width - 595.28) < 0.01
+        got = [rect_mm(i["bbox"]) for i in doc[0].get_image_info()]
+        for i in range(2):
+            assert any(same_rect(lay.rect(i), g) for g in got), (i, got)
+    out2 = converter.merge_images([f["foto"], f["bmp"]], d / "izlaz", image_opts={"layout": lay},
+                                  opts=oo.OutputOptions(name_template="{ime}_r"))
+    assert out2.name == "foto (spojeno 2 slike)_r.pdf", out2
+    with pymupdf.open(out2) as doc:
+        assert doc.page_count == 1 and len(doc[0].get_image_info()) == 2
+    # bez rasporeda: isto kao ranije (strana po slici)
+    out3 = converter.merge_images([f["foto"], f["bmp"]], d / "izlaz2")
+    with pymupdf.open(out3) as doc:
+        assert doc.page_count == 2
+
 
 def main():
     shutil.rmtree("\\\\?\\" + str(TMP), ignore_errors=True)
@@ -266,6 +423,10 @@ def main():
         test_errors(TMP, f)
         test_pdf_to_images(TMP)
         test_long_path(TMP, f)
+        test_probe(TMP, f)
+        test_layout_pdf_exact(TMP, f)
+        test_layout_pdf_orientation(TMP, f)
+        test_merge_with_layout(TMP, f)
     finally:
         shutil.rmtree("\\\\?\\" + str(TMP), ignore_errors=True)
     assert not TMP.exists()
