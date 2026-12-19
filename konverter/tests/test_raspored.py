@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import paper_layout as pl  # noqa: E402
-from paper_layout import LANDSCAPE, PORTRAIT, PaperLayout, Source  # noqa: E402
+from paper_layout import LANDSCAPE, PORTRAIT, PaperLayout, Picture, Source  # noqa: E402
 
 
 def close(a, b, tol=1e-6):
@@ -117,6 +117,9 @@ def test_presets():
     lay.turn(0)
     lay.apply_preset(0, "10x15")
     assert close(lay.pictures[0].size_mm, (100, 150))
+    lay.turn(0)                                # 180°: opet položena
+    lay.apply_preset(0, "10x15")
+    assert close(lay.pictures[0].size_mm, (150, 100))
 
 
 def test_enlarged():
@@ -133,6 +136,11 @@ def test_enlarged():
     assert lay.pictures[0].enlarged is False
     lay.set_width(0, 30)
     assert lay.pictures[0].enlarged is True
+    lay.turn(0)                                       # 180°: opet 52.9 × 26.5 mm
+    lay.set_width(0, 52)
+    assert lay.pictures[0].enlarged is False
+    lay.set_width(0, 54)
+    assert lay.pictures[0].enlarged is True
 
 
 def test_turn():
@@ -141,11 +149,18 @@ def test_turn():
     lay.move(0, 20, 30, snap=False)
     assert close(lay.pictures[0].size_mm, (100, 50))
     lay.turn(0)
-    assert lay.pictures[0].turned is True
+    assert lay.pictures[0].turned == 90
     assert close(lay.pictures[0].size_mm, (50, 100))
     assert close(lay.rect(0), (20, 30, 70, 130))
+    lay.turn(0)                                # dva puta = 180°, prvobitna mera
+    assert lay.pictures[0].turned == 180 and close(lay.pictures[0].size_mm, (100, 50))
+    assert close(lay.rect(0), (20, 30, 120, 80))
     lay.turn(0)
-    assert lay.pictures[0].turned is False and close(lay.pictures[0].size_mm, (100, 50))
+    assert lay.pictures[0].turned == 270 and close(lay.pictures[0].size_mm, (50, 100))
+    lay.turn(0)                                # četiri puta = 0°
+    assert lay.pictures[0].turned == 0 and close(lay.pictures[0].size_mm, (100, 50))
+    assert Picture(src(400, 200), 100, 180).size_mm == (100, 50)
+    assert close(Picture(src(400, 200), 50, 270).size_mm, (50, 100))
     # uz desnu ivicu: posle okretanja i dalje cela na papiru, y isti
     lay = PaperLayout.create([src(200, 400)])
     lay.set_width(0, 50)
@@ -386,7 +401,9 @@ def test_round_trip():
     sources = [src(850, 550, name="a.jpg"), src(300, 400, name="b.tif", frame=2)]
     lay = PaperLayout.create(sources, "Letter", LANDSCAPE)
     lay.set_width(0, 85)
-    lay.turn(1)
+    lay.turn(0)
+    lay.turn(0)                                # 180°
+    lay.turn(1)                                # 90°
     lay.apply_preset(1, "10x15")
     lay.set_copies(0, 3)
     lay.move(1, 120.4, 60.2, snap=False)
@@ -398,6 +415,11 @@ def test_round_trip():
         (lay.paper, lay.orientation, lay.page_count, lay.manually_moved)
     assert [(p.source, p.width_mm, p.turned, p.copies) for p in back.pictures] == \
         [(p.source, p.width_mm, p.turned, p.copies) for p in lay.pictures]
+    assert [p.turned for p in back.pictures] == [180, 90]
+    # stari zapis sa bool: True = 90, False = 0
+    old = json.loads(json.dumps(d))
+    old["pictures"][0]["turned"], old["pictures"][1]["turned"] = False, True
+    assert [p.turned for p in PaperLayout.from_dict(old, sources).pictures] == [0, 90]
     assert back.placements == lay.placements
     assert [back.rect(i) for i in range(len(back.placements))] == [lay.rect(i) for i in range(len(lay.placements))]
     try:

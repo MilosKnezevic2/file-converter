@@ -55,12 +55,15 @@ class Picture:
     """Slika u rasporedu; veličina i okretanje važe za sve njene kopije."""
     source: Source
     width_mm: float
-    turned: bool = False
+    turned: int = 0     # 0, 90, 180 ili 270 stepeni u smeru kazaljke
     copies: int = 1
 
     def _px(self) -> tuple[int, int]:
         w, h = self.source.px_w, self.source.px_h
-        return (h, w) if self.turned else (w, h)
+        return (h, w) if self._sideways() else (w, h)
+
+    def _sideways(self) -> bool:
+        return self.turned % 180 == 90
 
     @property
     def size_mm(self) -> tuple[float, float]:
@@ -70,7 +73,7 @@ class Picture:
     @property
     def enlarged(self) -> bool:
         nw, nh = self.source.natural_mm
-        return self.width_mm > (nh if self.turned else nw) + _EPS
+        return self.width_mm > (nh if self._sideways() else nw) + _EPS
 
 
 @dataclass
@@ -162,7 +165,7 @@ class PaperLayout:
         """Okreni 90° u smeru kazaljke: gornji levi ugao ostaje, slika se vraća na papir."""
         p = self.pictures[pic]
         old_h = p.size_mm[1]
-        p.turned = not p.turned
+        p.turned = (p.turned + 90) % 360
         self._set_size(pic, old_h)
 
     # --- kopije ---
@@ -348,13 +351,20 @@ class PaperLayout:
         if len(sources) != len(d["pictures"]):
             raise ValueError(f"sources={len(sources)}, pictures={len(d['pictures'])}")
         lay = cls(d["paper"], d["orientation"])
-        lay.pictures = [Picture(s, float(p["width_mm"]), bool(p["turned"]), int(p["copies"]))
+        lay.pictures = [Picture(s, float(p["width_mm"]), _turned(p["turned"]), int(p["copies"]))
                         for s, p in zip(sources, d["pictures"])]
         lay.placements = [Placement(int(p["picture"]), float(p["x"]), float(p["y"]), int(p["page"]))
                           for p in d["placements"]]
         lay.page_count = int(d["page_count"])
         lay.manually_moved = bool(d["manually_moved"])
         return lay
+
+
+def _turned(v) -> int:
+    """Okretanje iz zapisa; stari bool: True = 90."""
+    if isinstance(v, bool):
+        return 90 if v else 0
+    return int(v) // 90 * 90 % 360
 
 
 def _check_paper(paper: str, orientation: str) -> None:
