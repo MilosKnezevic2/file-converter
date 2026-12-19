@@ -816,4 +816,5 @@ MESSAGES: dict[str, str | tuple[str, str]] = {
     '9×13': '9×13',
     '10×15': '10×15',
     '13×18': '13×18',
+    'Rasporedi na papiru…': 'Organizar en el papel…',
 }

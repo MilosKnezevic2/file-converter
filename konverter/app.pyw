@@ -176,6 +176,8 @@ class App:
         img = self._image_opts(s)
         self.img_fmt, self.img_dpi, self.img_page = img["fmt"], img["dpi"], img["page"]
         self.img_merge = tk.BooleanVar(value=bool(s.get("slike_merge", True)))
+        # „Rasporedi na papiru…“: (putanje slika redom, raspored); briše se kad se lista promeni
+        self.img_layout: tuple[tuple[str, ...], object] | None = None
         self.out_mode = tk.StringVar(value=s.get("out_mode", "same"))
         self.out_dir = s.get("out_dir", str(Path.home() / "Documents"))
         self.lang_choice = i18n.choice_from(s)
@@ -295,6 +297,7 @@ class App:
                        command=lambda: self._on_image_option("slike_merge", bool(self.img_merge.get())),
                        font=(ui.FONT, 10), bg=C["bg"], fg=C["text"], activebackground=C["bg"],
                        selectcolor=C["card"], cursor="hand2").pack(side="left", padx=(px(16), 0))
+        self.img_arrange_btn = FlatButton(self.img_row, t("Rasporedi na papiru…"), self._arrange_images)
 
         self.hint = tk.Label(wrap, text="", font=(ui.FONT, 9), bg=C["bg"], fg=C["muted"], justify="left", anchor="w")
         self.hint.pack(fill="x", pady=(px(8), 0))
@@ -575,6 +578,7 @@ class App:
             pages = self.pages_field.get() if self.pages_field.ok else ""
         self._hide_newbar()
         was_empty = not any(not i.watch_target for i in self.items)
+        count = len(self.items)
         known: dict[Path, list[Item]] = {}
         for it in self.items:
             if not it.watch_target:
@@ -611,6 +615,8 @@ class App:
                 it.iid = self.tree.insert("", "end", values=self._row(it))
                 self.items.append(it)
                 known.setdefault(f, []).append(it)
+        if len(self.items) != count:
+            self.img_layout = None   # lista je promenjena: zapamćen raspored više ne važi
         if was_empty and self.items and not opts and all(i.same_format for i in self.items):
             # npr. samo Word fajlovi dok je izabran Word: najverovatnije se želi PDF
             self.segment.select(cv.PDF)
@@ -846,6 +852,8 @@ class App:
         for it in removed:
             self.tree.delete(it.iid)
             self.items.remove(it)
+        if removed:
+            self.img_layout = None
         self._forget_watched(removed)
         self._update_page_count()
         self._refresh_buttons()
@@ -858,6 +866,7 @@ class App:
         self._forget_watched(self.items)
         self.tree.delete(*self.tree.get_children())
         self.items.clear()
+        self.img_layout = None
         self.progress["value"] = 0
         self.detail.configure(text="")
         self.status.configure(text=t("Spremno."))
@@ -993,6 +1002,12 @@ class App:
                 self.img_row.pack(fill="x", pady=(px(10), 0), before=self.hint)
         else:
             self.img_row.pack_forget()
+        if self._layout_items():
+            if not self.img_arrange_btn.winfo_manager():
+                self.img_arrange_btn.pack(side="left", padx=(px(16), 0))
+        elif self.img_arrange_btn.winfo_manager():
+            self.img_arrange_btn.pack_forget()
+        self.img_arrange_btn.set_enabled(not busy)
 
     # ------------------------------------------------------------------ prozori
 
@@ -1059,6 +1074,7 @@ class App:
                 it.iid = self.tree.insert("", "end", values=self._row(it))
                 self.items.append(it)
                 by_path[src] = it
+                self.img_layout = None
             else:
                 it.target = target
                 self._reset(it)
@@ -1215,7 +1231,36 @@ class App:
             return
         self._start([i for i in self.items if i.status in RETRY and not i.same_format], settings)
 
-    def _start(self, todo: list[Item], settings: dict | None = None):
+    def _layout_items(self) -> list[Item]:
+        """Slike iz liste koje se konvertuju u PDF (bez praćenja fascikli), redom kao u listi."""
+        return [i for i in self.items
+                if cv.kind_of(i.path) == cv.IMAGE and i.target == cv.PDF and not i.watch_target]
+
+    def _arrange_images(self):
+        """„Rasporedi na papiru…“: prozor sa rasporedom, pa „Napravi PDF“ konvertuje samo te slike."""
+        if self._busy():
+            return
+        todo = self._layout_items()
+        if not todo:
+            return
+        import images
+        import layout_dialog
+
+        try:
+            sources = images.probe([i.path for i in todo])
+        except cv.ConversionError as e:
+            messagebox.showerror(t("Rasporedi na papiru"), str(e), parent=self.root)
+            return
+        key = tuple(str(i.path) for i in todo)
+        saved = self.img_layout[1] if self.img_layout and self.img_layout[0] == key else None
+        layout = layout_dialog.arrange(self.root, sources, saved=saved)
+        if layout is None:
+            return
+        self.img_layout = (key, layout)
+        self._start(todo, layout=layout)
+
+    def _start(self, todo: list[Item], settings: dict | None = None, layout=None):
+        """layout: raspored na papiru (paper_layout.PaperLayout); tada su u todo samo slike i idu u jedan PDF."""
         if not todo:
             return
         self._hide_newbar()
@@ -1250,8 +1295,8 @@ class App:
         merge = bool(s.get("slike_merge", True))
         post = self._post_step(s)
         opts = self._batch_options(s, todo, out_dir, image_opts, post)
-        self.worker = threading.Thread(target=self._run_batch, args=(todo, opts, out_dir, image_opts, merge, post),
-                                       daemon=True)
+        self.worker = threading.Thread(target=self._run_batch, args=(todo, opts, out_dir, image_opts, merge, post,
+                                                                     layout), daemon=True)
         self.worker.start()
         self._refresh_buttons()
 
@@ -1326,11 +1371,14 @@ class App:
                                     workers=workers, prepare=self._prepare_excel if excel_mode == "pick" else None)
 
     def _run_batch(self, todo: list[Item], opts: batch_runner.Options, out_dir, image_opts: dict, merge: bool,
-                   post=None):
-        """Radni thread: slike se po želji spajaju u jedan PDF, ostalo ide kroz batch_runner."""
+                   post=None, layout=None):
+        """Radni thread: slike se po želji spajaju u jedan PDF, ostalo ide kroz batch_runner.
+        Sa rasporedom na papiru slike uvek idu u jedan PDF (i jedna slika, i bez „Spoji u jedan PDF“)."""
         emit = self.events.put
+        if layout is not None:
+            merge, image_opts = True, {**image_opts, "layout": layout}
         imgs = [i for i in todo if cv.kind_of(i.path) == cv.IMAGE and not i.watch_target] if merge else []
-        if len(imgs) > 1:  # sve slike → jedan PDF, redom kao u listi
+        if len(imgs) > 1 or (imgs and layout is not None):  # sve slike → jedan PDF, redom kao u listi
             todo = [i for i in todo if i not in imgs]
             for n, it in enumerate(imgs, start=1):
                 emit(("start", it, n, len(imgs)))

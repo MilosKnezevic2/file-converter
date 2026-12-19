@@ -78,6 +78,154 @@ def item(app, name):
     return next(i for i in app.items if i.path.name == name)
 
 
+MM = 72 / 25.4
+
+
+def check_layout_pdf(path: Path, lay):
+    """PDF ima strane papira iz rasporeda i svaku sliku u njenom pravougaoniku (< 0,1 mm)."""
+    import pymupdf
+
+    pw, ph = lay.page_size()
+    with pymupdf.open(path) as d:
+        assert d.page_count == lay.used_page_count(), (d.page_count, lay.used_page_count())
+        for n, pg in enumerate(d):
+            assert abs(pg.rect.width / MM - pw) < 0.1 and abs(pg.rect.height / MM - ph) < 0.1, (n, pg.rect)
+            want = sorted(lay.rect(i) for i, p in enumerate(lay.placements) if p.page == n)
+            got = sorted(tuple(v / MM for v in info["bbox"]) for info in pg.get_image_info())
+            assert len(want) == len(got), (n, want, got)
+            for w, g in zip(want, got):
+                assert max(abs(a - b) for a, b in zip(w, g)) < 0.1, (n, w, g)
+
+
+def raspored(root, app, src: Path, app_mod):
+    """Dugme „Rasporedi na papiru…“ i konverzija sa rasporedom (layout_dialog.arrange je zamenjen)."""
+    import history
+    import layout_dialog
+    import paper_layout as pl
+    import pymupdf
+
+    calls = []
+    choice = {"orientation": pl.LANDSCAPE, "preset": "vizitkarta", "copies": 1, "cancel": False}
+
+    def fake_arrange(parent, sources, saved=None, settings=None):
+        calls.append(([(Path(s.path).name, s.frame) for s in sources], saved))
+        if choice["cancel"]:
+            return None
+        lay = pl.PaperLayout.create(sources, "A4", choice["orientation"], choice["preset"])
+        for p in range(len(lay.pictures)):
+            lay.set_copies(p, choice["copies"])
+        return lay
+
+    layout_dialog.arrange = fake_arrange
+    ui_common.save_settings({**ui_common.load_settings(), "slike_merge": True, "slike_page": "prilagodi",
+                             "izlaz_sukob": "broj"})
+    app._clear()
+    app.segment.select("pdf")
+    app._add_paths([str(src / "a.pdf"), str(src / "s1.png")])
+    root.update()
+    assert app.img_row.winfo_manager() and app.img_arrange_btn.winfo_manager(), "dugme se vidi uz slike za PDF"
+    assert app.img_arrange_btn.enabled
+    a = item(app, "a.pdf")
+    a_before = (a.status, a.message, a.result)
+    n_hist = len(history.load())
+
+    # a) a.pdf + s1.png: konvertuje se samo s1.png, A4 položeno, jedna slika
+    app._arrange_images()
+    assert calls[-1] == ([("s1.png", 0)], None), calls
+    assert app.worker is not None, "Napravi PDF pokreće konverziju"
+    assert not app.img_arrange_btn.enabled, "dok konverzija traje dugme je isključeno"
+    wait(root, app)
+    assert app.img_arrange_btn.enabled
+    s1 = item(app, "s1.png")
+    assert s1.status == "done" and s1.result.name.startswith("s1") and "spojeno" not in s1.result.name, \
+        (s1.status, s1.message, s1.result)   # ime jedne slike (s1.pdf postoji iz dela 6, pa „s1 (1).pdf“)
+    assert (a.status, a.message, a.result) == a_before, "ostale stavke se ne diraju"
+    key, lay1 = app.img_layout
+    assert key == (str(s1.path),) and lay1.orientation == pl.LANDSCAPE, app.img_layout
+    check_layout_pdf(s1.result, lay1)
+    with pymupdf.open(s1.result) as d:
+        assert abs(d[0].rect.width - 841.89) < 0.1 and abs(d[0].rect.height - 595.28) < 0.1, d[0].rect
+    recs = history.load()
+    assert len(recs) == n_hist + 1 and Path(recs[0]["source"]).name == "s1.png", recs[0]   # od najnovijeg
+    assert app.batch_results and all(r == s1.result for r in app.batch_results), app.batch_results
+
+    # b) isti skup ponovo: prozor dobija zapamćen raspored; „Spoji“ isključeno, 3 kopije jedne slike
+    ui_common.save_settings({**ui_common.load_settings(), "slike_merge": False})
+    choice["copies"] = 3
+    app._arrange_images()
+    assert calls[-1][1] is lay1, "isti skup slika dobija zapamćeni raspored"
+    wait(root, app)
+    assert s1.status == "done" and s1.result.suffix == ".pdf", (s1.status, s1.message)
+    _, lay2 = app.img_layout
+    assert len(lay2.placements) == 3 and lay2.used_page_count() == 1
+    check_layout_pdf(s1.result, lay2)
+    assert (a.status, a.message, a.result) == a_before
+
+    # c) dodavanje slike briše zapamćen raspored; dve slike idu u jedan PDF i bez „Spoji“, uspravno
+    app._add_paths([str(src / "s2.png")])
+    assert app.img_layout is None, "promena liste briše zapamćen raspored"
+    choice.update(orientation=pl.PORTRAIT, copies=1)
+    app._arrange_images()
+    assert calls[-1] == ([("s1.png", 0), ("s2.png", 0)], None), calls[-1]
+    wait(root, app)
+    s2 = item(app, "s2.png")
+    assert s1.status == s2.status == "done" and s1.result == s2.result, (s1, s2)
+    assert "spojeno 2 slik" in s1.result.name, s1.result
+    check_layout_pdf(s1.result, app.img_layout[1])
+    with pymupdf.open(s1.result) as d:
+        assert abs(d[0].rect.width - 595.28) < 0.1 and abs(d[0].rect.height - 841.89) < 0.1, d[0].rect
+
+    # d) „Otkaži“ u prozoru: ništa se ne pokreće i zapamćen raspored ostaje
+    kept = app.img_layout
+    choice["cancel"] = True
+    app._arrange_images()
+    assert app.worker is None and app.img_layout is kept
+    choice["cancel"] = False
+
+    # e) uklanjanje stavke briše zapamćen raspored; „Očisti listu“ takođe
+    app.tree.selection_set(s2.iid)
+    app._remove_selected()
+    assert app.img_layout is None, "uklanjanje slike briše zapamćen raspored"
+    app._arrange_images()
+    wait(root, app)
+    assert app.img_layout is not None
+    app._clear()
+    assert app.img_layout is None, "Očisti listu briše zapamćen raspored"
+
+    # f) neispravna slika: greška kao i druge greške u prozoru, prozor se ne otvara, ništa ne kreće
+    (src / "los.png").write_bytes(b"ovo nije slika")
+    app._add_paths([str(src / "s1.png"), str(src / "los.png")])
+    shown = []
+    real_error = app_mod.messagebox.showerror
+    app_mod.messagebox.showerror = lambda title, msg, **kw: shown.append((title, msg))
+    try:
+        n_calls = len(calls)
+        app._arrange_images()
+    finally:
+        app_mod.messagebox.showerror = real_error
+    assert len(shown) == 1 and "los.png" in shown[0][1], shown
+    assert len(calls) == n_calls and app.worker is None
+    assert all(i.status == "waiting" for i in app.items), [(i.path.name, i.status) for i in app.items]
+
+    # g) obično „Konvertuj“ ne koristi raspored: strana je veličine slike, kao u 1.7.1
+    app._clear()
+    app._add_paths([str(src / "s1.png")])
+    app._arrange_images()
+    wait(root, app)
+    assert app.img_layout is not None
+    s1 = item(app, "s1.png")
+    s1.status = "waiting"
+    app._start_or_cancel()
+    wait(root, app)
+    assert s1.status == "done", (s1.status, s1.message)
+    with pymupdf.open(s1.result) as d:
+        pg = d[0]
+        assert d.page_count == 1 and abs(pg.rect.width - 841.89) > 1 and abs(pg.rect.width - 595.28) > 1, pg.rect
+        (info,) = pg.get_image_info()
+        assert max(abs(a - b) for a, b in zip(info["bbox"], pg.rect)) < 0.5, (info["bbox"], pg.rect)
+        assert abs(pg.rect.width / pg.rect.height - 4 / 3) < 0.01, pg.rect
+
+
 def main():
     shutil.rmtree(TMP, ignore_errors=True)
     (TMP / "in").mkdir(parents=True)
@@ -295,6 +443,10 @@ def main():
         it = app.items[0]
         assert it.watch_target == "xlsx" and it.status == "done" and it.result.parent == TMP / "izlaz", it
         print("  interfejs: opcije, strane, podešavanja, dorada, praćenje: OK")
+
+        # 7) „Rasporedi na papiru…“: samo slike za PDF, tačno po rasporedu iz prozora (prozor je zamenjen)
+        raspored(root, app, src, app_mod)
+        print("  raspored na papiru: dugme, samo slike, kopije, zapamćen raspored, obična konverzija: OK")
     finally:
         batch_runner.shutdown()
         root.destroy()
