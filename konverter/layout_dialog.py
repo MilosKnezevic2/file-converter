@@ -31,6 +31,10 @@ ROW_THUMB = 56          # sličica u listi (pre skaliranja ekrana)
 LIST_W = 380            # najmanja širina liste (pre skaliranja ekrana)
 MARGIN = 24             # prostor oko papira na platnu
 PAPER = "#FFFFFF"       # papir je beo i u tamnoj temi
+# Sve što se crta NA papiru ima stalne boje (svetla paleta), jer je papir beo i u tamnoj temi.
+# Vodilice, okviri i tekst imaju kontrast ≥ 3:1 prema beloj; „outline“ i „tile“ su samo podloga/ivica slike.
+ON_PAPER = {"accent": "#3157D5", "err": "#C62F2F", "muted": "#6B7385", "safe": "#878FA0",
+            "outline": "#CBD2DF", "tile": "#EEF1F6", "control": "#9AA3B5"}
 DRAG_START = 3          # pikseli pre nego što klik postane prevlačenje
 
 _FALLBACK = {"canvas": "#E8EBF1", "shadow": "#D2D8E3", "outline": "#CBD2DF", "dash": "#B8C2D8",
@@ -66,6 +70,23 @@ def _turn_image(im, turned: int):
     return im.transpose(rot[turned]) if turned in rot else im
 
 
+def _open_draft(path: Path):
+    """Slika za sličicu: JPEG se dekodira umanjen (draft), pa velika slika sa telefona ne ide u punoj veličini."""
+    import io
+
+    from PIL import Image
+
+    import images
+
+    if path.suffix.lower() in images.HEIF_EXT:
+        images.heif_available()          # registruje pillow-heif ako postoji
+    img = Image.open(io.BytesIO(Path(images._long(path)).read_bytes()))
+    if (img.format or "").upper() in ("JPEG", "MPO"):
+        img.draft("RGB" if img.mode == "RGB" else None, (THUMB_PX, THUMB_PX))
+    img.load()
+    return img
+
+
 def _thumb_worker(sources, out: queue.Queue, stop: threading.Event):
     """Pozadinska nit: PIL sličica po slici, sa već primenjenim EXIF okretanjem."""
     from PIL import Image, ImageOps
@@ -79,7 +100,7 @@ def _thumb_worker(sources, out: queue.Queue, stop: threading.Event):
         key = (str(src.path), src.frame)
         try:
             if key not in done:
-                img, _data = images._open_image(Path(src.path))
+                img = _open_draft(Path(src.path))
                 try:
                     if src.frame:
                         img.seek(src.frame)
@@ -185,7 +206,7 @@ class _Row:
             self.copies_entry.bind(key, lambda e: dlg._commit_copies(pic) or "break")
         self.copies_entry.bind("<FocusOut>", lambda e: dlg._commit_copies(pic))
         for w in (self.w_entry, self.h_entry, self.preset, self.copies_entry, self.btn_turn):
-            w.bind("<FocusIn>", lambda e: dlg.select_picture(pic, from_list=True), add="+")
+            w.bind("<FocusIn>", lambda e: dlg._row_focus(pic, e.widget), add="+")
         self.refresh()
 
     @staticmethod
@@ -491,6 +512,26 @@ class LayoutDialog:
         elif y1 > bottom:
             cv.yview_moveto((y1 - cv.winfo_height()) / total)
 
+    def _row_focus(self, pic: int, widget: tk.Misc):
+        """Tab u polje reda: izaberi sliku i pomeri listu da se polje (po mogućstvu ceo red) vidi."""
+        if self.closed:
+            return
+        self.select_picture(pic, from_list=True)
+        cv, inner = self.list_canvas, self.list_inner
+        total, view = inner.winfo_height(), cv.winfo_height()
+        if total <= view or total <= 1:
+            return
+        frame = self.rows[pic].frame
+        r0, r1 = frame.winfo_y(), frame.winfo_y() + frame.winfo_height()
+        w0 = widget.winfo_rooty() - inner.winfo_rooty()
+        w1 = w0 + widget.winfo_height()
+        a, b = (r0, r1) if r1 - r0 <= view else (w0, w1)
+        top = cv.yview()[0] * total
+        if a < top:
+            cv.yview_moveto(a / total)
+        elif b > top + view:
+            cv.yview_moveto((b - view) / total)
+
     def _preset_of(self, pic: int) -> str:
         """Brza mera koja daje tačno ovu veličinu, ili "" (po meri)."""
         p = self.layout.pictures[pic]
@@ -581,8 +622,17 @@ class LayoutDialog:
             self.selected = None
             return
         pic, n = key
-        mine = [i for i, p in enumerate(self.layout.placements) if p.picture == pic]
-        self.selected = mine[min(n, len(mine) - 1)] if mine else None
+        P = self.layout.placements
+        mine = [i for i, p in enumerate(P) if p.picture == pic]
+        if not mine:
+            self.selected = None
+            return
+        i = mine[min(n, len(mine) - 1)]
+        if P[i].page != self.page:      # radije kopija iste slike na prikazanoj strani
+            here = [j for j in mine if P[j].page == self.page]
+            i = here[-1] if here else i
+        self.selected = i
+        self.page = P[i].page           # strana prati izbor: okvir izbora se uvek vidi
 
     def select(self, i: int | None, scroll: bool = True):
         if i is not None and not 0 <= i < len(self.layout.placements):
@@ -714,7 +764,7 @@ class LayoutDialog:
         cv.create_rectangle(ox + sh, oy + sh, ox + pw * s + sh, oy + ph * s + sh, fill=_c("shadow"), outline="")
         cv.create_rectangle(ox, oy, ox + pw * s, oy + ph * s, fill=PAPER, outline=_c("outline"))
         a, b = self.to_canvas(pl.SAFE_MM, pl.SAFE_MM), self.to_canvas(pw - pl.SAFE_MM, ph - pl.SAFE_MM)
-        cv.create_rectangle(*a, *b, outline=_c("dash"), dash=(4, 3))
+        cv.create_rectangle(*a, *b, outline=ON_PAPER["safe"], dash=(4, 3), tags="safe")
 
         over = lay.overlaps()
         here = self._on_page()
@@ -725,14 +775,14 @@ class LayoutDialog:
         self._photos = photos            # samo ono što je na platnu; ostalo oslobađa Tk
         if not here:
             msg = t("Prazna strana") if self.page < lay.used_page_count() else t("Prazna strana na kraju ne ide u PDF.")
-            cv.create_text(ox + pw * s / 2, oy + ph * s / 2, text=msg, fill=C["muted"], font=(ui.FONT, 10),
-                           width=max(px(80), pw * s - px(40)), justify="center")
+            cv.create_text(ox + pw * s / 2, oy + ph * s / 2, text=msg, fill=ON_PAPER["muted"], font=(ui.FONT, 10),
+                           width=max(px(80), pw * s - px(40)), justify="center", tags="empty")
         for axis, v in self._guides:
             if axis == "x":
-                cv.create_line(*self.to_canvas(v, 0), *self.to_canvas(v, ph), fill=C["accent"], dash=(6, 3),
+                cv.create_line(*self.to_canvas(v, 0), *self.to_canvas(v, ph), fill=ON_PAPER["accent"], dash=(6, 3),
                                tags="guide")
             else:
-                cv.create_line(*self.to_canvas(0, v), *self.to_canvas(pw, v), fill=C["accent"], dash=(6, 3),
+                cv.create_line(*self.to_canvas(0, v), *self.to_canvas(pw, v), fill=ON_PAPER["accent"], dash=(6, 3),
                                tags="guide")
         self._update_labels(over)
 
@@ -745,17 +795,18 @@ class LayoutDialog:
         photo = self._photo(pic, max(1, round(cx1 - cx0)), max(1, round(cy1 - cy0)), photos)
         if photo is not None:
             cv.create_image(round(cx0), round(cy0), image=photo, anchor="nw", tags=("body", "thumb", tag))
-            cv.create_rectangle(cx0, cy0, cx1, cy1, outline=_c("outline"), tags=(tag,))
+            cv.create_rectangle(cx0, cy0, cx1, cy1, outline=ON_PAPER["outline"], tags=(tag,))
         else:
-            cv.create_rectangle(cx0, cy0, cx1, cy1, fill=_c("tile"), outline=_c("control"), tags=("body", tag))
+            cv.create_rectangle(cx0, cy0, cx1, cy1, fill=ON_PAPER["tile"], outline=ON_PAPER["control"],
+                                tags=("body", tag))
             if cx1 - cx0 > px(40) and cy1 - cy0 > px(16):
                 cv.create_text((cx0 + cx1) / 2, (cy0 + cy1) / 2, text=Path(lay.pictures[pic].source.path).name,
-                               fill=C["muted"], font=(ui.FONT, 8), width=cx1 - cx0 - px(8), tags=(tag,))
+                               fill=ON_PAPER["muted"], font=(ui.FONT, 8), width=cx1 - cx0 - px(8), tags=(tag,))
         if overlap:
-            cv.create_rectangle(cx0, cy0, cx1, cy1, outline=C["err"], width=px(2), tags=("overlap", tag))
+            cv.create_rectangle(cx0, cy0, cx1, cy1, outline=ON_PAPER["err"], width=px(2), tags=("overlap", tag))
         if i == self.selected:
             d = px(3)
-            cv.create_rectangle(cx0 - d, cy0 - d, cx1 + d, cy1 + d, outline=C["accent"], width=px(2),
+            cv.create_rectangle(cx0 - d, cy0 - d, cx1 + d, cy1 + d, outline=ON_PAPER["accent"], width=px(2),
                                 tags=("selection",))
 
     def _update_labels(self, over: set[int]):

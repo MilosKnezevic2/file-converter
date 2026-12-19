@@ -307,7 +307,8 @@ def test_copies_and_pages(root, a, b):
         dlg.redraw()
         reds = dlg.canvas.find_withtag("overlap")
         assert len(reds) >= 2, reds
-        assert all(dlg.canvas.itemcget(r, "outline") == ui_common.C["err"] for r in reds)
+        import layout_dialog
+        assert all(dlg.canvas.itemcget(r, "outline") == layout_dialog.ON_PAPER["err"] for r in reds)
         assert dlg.overlap_label.winfo_manager() and dlg.overlap_label.cget("text") == t("Slike se preklapaju")
     finally:
         dlg.cancel()
@@ -408,6 +409,103 @@ def test_ok_cancel(root, a, b):
     assert got is not None and got is not saved and got.to_dict() == saved.to_dict(), got
 
 
+def test_tab_scrolls_list(root, files):
+    """Tab u polje reda ispod vidljivog dela liste pomera listu (korisnik ne kuca u nevidljivo polje)."""
+    dlg = new_dialog(root, files, settings=CARDS)
+    try:
+        cv, inner = dlg.list_canvas, dlg.list_inner
+        assert inner.winfo_height() > cv.winfo_height(), "lista treba da bude duža od vidljivog dela"
+        assert cv.yview()[0] == 0
+        target = dlg.rows[4].w_entry
+        focus(root, dlg.rows[3].btn_turn)
+        dlg.rows[3].btn_turn.event_generate("<Tab>")
+        pump(root, 5)
+        assert dlg.top.focus_get() is target, dlg.top.focus_get()
+        y0 = target.winfo_rooty() - cv.winfo_rooty()
+        y1 = y0 + target.winfo_height()
+        assert 0 <= y0 and y1 <= cv.winfo_height(), (y0, y1, cv.winfo_height())
+        f = dlg.rows[4].frame                       # ceo red staje, pa se vidi ceo
+        r0 = f.winfo_rooty() - cv.winfo_rooty()
+        assert 0 <= r0 and r0 + f.winfo_height() <= cv.winfo_height(), (r0, f.winfo_height())
+        assert dlg.selected_picture() == 4 and dlg.rows[4].selected
+        # Shift+Tab nazad u prvi red: lista se vraća gore
+        focus(root, dlg.rows[0].copies_entry)
+        pump(root, 5)
+        r0 = dlg.rows[0].frame.winfo_rooty() - cv.winfo_rooty()
+        assert r0 >= 0, r0
+    finally:
+        dlg.cancel()
+
+
+def test_selection_follows_copies(root, a, b):
+    """Posle smanjenja kopija izbor je na prikazanoj strani (okvir izbora se vidi)."""
+    dlg = new_dialog(root, [a, b], settings=CARDS)
+    lay = dlg.layout
+    try:
+        row = dlg.rows[0]
+        row.copies_var.set("50")
+        enter(root, row.copies_entry)
+        last_page = max(p.page for p in lay.placements if p.picture == 0)
+        assert last_page >= 3
+        dlg.go(last_page)
+        dlg.select(max(i for i in dlg._on_page() if lay.placements[i].picture == 0))
+        for n in ("30", "2"):
+            row.copies_var.set(n)
+            enter(root, row.copies_entry)
+            i = dlg.selected
+            assert i is not None and lay.placements[i].picture == 0, i
+            assert lay.placements[i].page == dlg.page, (n, lay.placements[i].page, dlg.page)
+            assert dlg.canvas.find_withtag("selection"), n
+        # Kad na prikazanoj strani ima kopija iste slike, izbor ostaje na toj strani
+        row.copies_var.set("20")
+        enter(root, row.copies_entry)
+        page = max(p.page for p in lay.placements if p.picture == 0)
+        dlg.go(page)
+        dlg.select(max(i for i in dlg._on_page() if lay.placements[i].picture == 0))
+        row.copies_var.set("19")
+        enter(root, row.copies_entry)
+        if any(p.page == page and p.picture == 0 for p in lay.placements):
+            assert dlg.page == page and lay.placements[dlg.selected].page == page
+    finally:
+        dlg.cancel()
+
+
+def test_paper_colors_dark(root, a, b):
+    """Na belom papiru i u tamnoj temi: vodilice, okviri i tekst imaju kontrast ≥ 3:1 prema beloj."""
+    import theme
+
+    saved = dict(ui_common.C)
+    ui_common.C.update(theme.DARK)
+    try:
+        dlg = new_dialog(root, [a, b], settings=CARDS)
+        lay = dlg.layout
+        try:
+            cv = dlg.canvas
+            lay.placements[1].x, lay.placements[1].y = lay.placements[0].x + 10, lay.placements[0].y + 10
+            dlg._guides = [("x", 50.0), ("y", 80.0)]
+            dlg.select(0)
+            colors = [("overlap", "outline"), ("guide", "fill"), ("selection", "outline"), ("safe", "outline")]
+            found = {}
+            for tag, opt in colors:
+                items = cv.find_withtag(tag)
+                assert items, tag
+                found[tag] = {cv.itemcget(i, opt) for i in items}
+            dlg._guides = []
+            dlg.add_page()
+            items = cv.find_withtag("empty")
+            assert items, "tekst prazne strane"
+            found["empty"] = {cv.itemcget(i, "fill") for i in items}
+            for tag, cols in found.items():
+                for col in cols:
+                    r = theme.contrast_ratio(col, "#FFFFFF")
+                    assert r >= 3, (tag, col, round(r, 2))
+        finally:
+            dlg.cancel()
+    finally:
+        ui_common.C.clear()
+        ui_common.C.update(saved)
+
+
 def test_all_languages(root, a, b, small):
     try:
         for lang in ("sr", "en", "es", "de"):
@@ -453,6 +551,9 @@ def main():
         test_copies_and_pages(root, a, b)
         test_paper_change_asks(root, a, b)
         test_ok_cancel(root, a, b)
+        test_tab_scrolls_list(root, [a, b, small] + [make_png(f"s{k}.png", 600, 400, "gray") for k in range(5)])
+        test_selection_follows_copies(root, a, b)
+        test_paper_colors_dark(root, a, b)
         test_all_languages(root, a, b, small)
     finally:
         root.destroy()
