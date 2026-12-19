@@ -241,6 +241,8 @@ class PaperLayout:
                 x += w + GAP_MM
                 row_h = max(row_h, h)
         self.placements = placements
+        for i in range(len(placements)):   # izdužena slika (MIN_MM na kraćoj strani) može biti šira od sigurne površine
+            self._clamp(i)
         self.page_count = max([p.page for p in placements], default=0) + 1
         self.manually_moved = False
 

@@ -325,6 +325,54 @@ def test_move_snap_clamp():
     assert lay.placements[0].x == 14 and guides == []
 
 
+def all_on_paper(lay):
+    return all(inside_paper(lay, i) for i in range(len(lay.placements)))
+
+
+def test_always_on_paper():
+    # izdužene trake (~1:42 i 1:100): kraća strana MIN_MM, duža do papira, a ipak na papiru
+    for paper, orient in (("A4", PORTRAIT), ("A4", LANDSCAPE), ("Letter", PORTRAIT)):
+        lay = PaperLayout.create([src(4200, 100), src(10, 1000), src(6000, 100)], paper, orient)
+        assert all_on_paper(lay), [(p.x, p.y, p.page) for p in lay.placements]
+        assert lay.used_page_count() == 3 and not lay.overlaps()
+        for i in range(3):
+            lay.set_copies(i, 3)
+        assert len(lay.placements) == 9 and all_on_paper(lay)
+        lay.pack()
+        assert all_on_paper(lay) and not lay.overlaps()
+        lay.set_paper("Letter" if paper == "A4" else "A4", LANDSCAPE)
+        assert all_on_paper(lay)
+    lay = PaperLayout.create([src(4200, 100)])
+    pw, _ = lay.page_size()
+    assert close(lay.pictures[0].size_mm, (pw, pl.MIN_MM)) and close(lay.rect(0)[::2], (0, pw))
+    lay = PaperLayout.create([src(10, 1000)])
+    _, ph = lay.page_size()
+    assert close(lay.rect(0)[1::2], (0, ph))
+    # promena veličine uz ivicu: slika se vraća na papir (sve kopije)
+    lay = card_layout(1)
+    lay.set_copies(0, 2)
+    lay.move(0, 125, 242, snap=False)          # donji desni ugao (210 - 85, 297 - 55)
+    lay.move(1, 0, 242, snap=False)            # donja ivica
+    lay.set_width(0, 150)
+    assert all_on_paper(lay) and close(lay.rect(0), (60, 297 - 150 * 55 / 85, 210, 297))
+    lay.set_height(0, 200)
+    assert all_on_paper(lay)
+    lay.set_width(0, 85)
+    lay.move(0, 125, 242, snap=False)
+    lay.apply_preset(0, "cela")
+    assert all_on_paper(lay)
+    lay.apply_preset(0, "13x18")
+    lay.move(0, 500, 500, snap=False)
+    lay.turn(0)
+    assert all_on_paper(lay)
+    lay.turn(0)
+    assert all_on_paper(lay)
+    # nudge i move izvan papira
+    lay.nudge(0, 999, 999)
+    lay.nudge(1, -999, -999)
+    assert all_on_paper(lay)
+
+
 def test_overlaps():
     lay = card_layout(3)
     assert lay.overlaps() == set()
@@ -440,6 +488,7 @@ def main():
     test_pack_many()
     test_copies()
     test_move_snap_clamp()
+    test_always_on_paper()
     test_overlaps()
     test_pages()
     test_set_paper_repacks()
