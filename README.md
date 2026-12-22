@@ -5,6 +5,8 @@ anywhere.
 
 - **PDF → Word, PowerPoint (editable or as images), Excel (tables), images (PNG/JPG)**
 - **Word, PowerPoint, Excel, images → PDF** (quality presets, PDF/A, many images into one PDF)
+- **Arrange images on paper**: exact sizes in mm (business card, passport photo, 10×15 or your own),
+  several images and copies per page, A4 or Letter, portrait or landscape, dragged on a live preview
 - **Any supported file into any other format**: pick Word, PowerPoint, Excel, PDF or images once for the
   whole list (e.g. Word → PowerPoint goes through PDF); reorder and remove files before converting
 - **Scanned PDFs (OCR)** with the page structure kept: real tables in Word, Excel and PowerPoint
